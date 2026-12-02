@@ -56,4 +56,7 @@ export declare interface AgtmMetadata {
   // The new base image. When computing the AGTM metadata from image+gain map,
   // a new base image can sometimes be proposed. It contains float16.
   base_image?: ImageData;
+  // Parse errors captured when decoding malformed or unsupported AGTM payloads,
+  // allowing invalid metadata to be displayed and flagged while being ignored.
+  parse_errors?: string[];
 }

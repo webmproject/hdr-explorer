@@ -20,6 +20,7 @@ import {
   AgtmToneMapper,
   kAgtmToneMapperGlsl,
 } from '../color_helpers/agtm_tone_map_gl';
+import {isAgtmMetadataValid} from '../color_helpers/agtm_validator';
 import {kColorFunctionGlsl} from '../color_helpers/color_functions';
 import {exp2} from '../color_helpers/math_helpers';
 import {BaseWebgl2Renderer} from './base_renderer';
@@ -98,8 +99,12 @@ export class AgtmRenderer extends BaseWebgl2Renderer {
   setSimulatedHeadroomLog2(value: number) {
     this.framebufferLinearScale = 1 / exp2(value);
   }
-  setMetadata(metadata: AgtmMetadata) {
-    this.metadata = metadata;
+  setMetadata(metadata: AgtmMetadata | null) {
+    if (this.agtm) {
+      this.agtm.destroy();
+      this.agtm = null;
+    }
+    this.metadata = isAgtmMetadataValid(metadata) ? metadata : null;
     this.agtm = new AgtmToneMapper(this.gl, this.metadata);
   }
 
@@ -158,7 +163,8 @@ export class AgtmRenderer extends BaseWebgl2Renderer {
     // Skip the OOTF when using LUTs since the Android LUT API does not apply it.
     // Some hardware also does not support it.
     const hasLut =
-      this.lutOptions.lut1dSize > 1 || this.lutOptions.lut3dSize > 1;
+      this.metadata !== null &&
+      (this.lutOptions.lut1dSize > 1 || this.lutOptions.lut3dSize > 1);
     const skipOotf = this.hardwareConstrainedMode || hasLut;
     this.gl.uniform1i(
       this.gl.getUniformLocation(this.program, 'skip_ootf'),

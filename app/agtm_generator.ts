@@ -163,14 +163,22 @@ function adaptMetadataWithStats(
   baselineHeadroomLinearOverride?: number,
 ): AgtmMetadata {
   const referenceWhite = referenceWhiteOverride ?? getHdrReferenceWhite(stats);
-  const baselineHeadroomLinear =
+  const baselineHeadroomLinear = clamp(
     baselineHeadroomLinearOverride ??
-    getConservativeBaselineHeadroomLinear(stats, referenceWhite);
+      getConservativeBaselineHeadroomLinear(stats, referenceWhite),
+    1,
+    MAX_BASELINE_HEADROOM_LINEAR,
+  );
   const baselineHeadroom = Math.log2(baselineHeadroomLinear);
 
   const newMetadata = structuredClone(metadata);
   newMetadata.hdr_reference_white = referenceWhite;
   newMetadata.baseline_hdr_headroom = baselineHeadroom;
+
+  if (baselineHeadroom <= 0) {
+    newMetadata.altr = [];
+    return newMetadata;
+  }
 
   const xScale = baselineHeadroomLinear / exp2(metadata.baseline_hdr_headroom);
   const headroomScale = baselineHeadroom / metadata.baseline_hdr_headroom;
@@ -186,7 +194,7 @@ function adaptMetadataWithStats(
 
       const linear = logGainToLinear(point);
 
-      linear.x *= xScale;
+      linear.x = clamp(linear.x * xScale, 0, MAX_BASELINE_HEADROOM_LINEAR);
       linear.y *= yScale;
       if (linear.m !== undefined) {
         linear.m *= slopeScale;
@@ -200,14 +208,9 @@ function adaptMetadataWithStats(
       }
 
       const logGain = linearToLogGain(linear);
-      point.x = logGain.x;
-      point.y = logGain.y;
+      point.x = clamp(logGain.x, 0, MAX_BASELINE_HEADROOM_LINEAR);
+      point.y = clamp(logGain.y, -6, 0);
       point.m = logGain.m;
-    }
-
-    if (headroomScale === 0) {
-      newMetadata.altr.splice(1, newMetadata.altr.length - 1);
-      break;
     }
   }
   return newMetadata;
@@ -390,7 +393,7 @@ function toGainCurve(xValues: number[], tmo: ToneMappingOperator): Point2[] {
     // replaceInvalidControlPoints() should have already removed points where
     // the gain is positive, except for the very first one to allow smooth
     // interpolation.
-    const finalY = Math.min(y, 0);
+    const finalY = clamp(y, -6, 0);
     res.push({x, y: finalY, m});
   }
   return res;
@@ -433,17 +436,26 @@ function generateAgtmFromTmo(
       `Unexpected number of curves: ${numCurves}; AGTM metadata supports at most 4 curves.`,
     );
   }
+  const clampedHeadroomLinear = clamp(
+    contentHeadroomLinear,
+    1,
+    MAX_BASELINE_HEADROOM_LINEAR,
+  );
+  const baselineHeadroom = Math.log2(clampedHeadroomLinear);
   const agtm: AgtmMetadata = {
     hdr_reference_white: referenceWhite,
     gain_application_space_primaries: PRIMARIES_REC2020,
-    baseline_hdr_headroom: Math.log2(contentHeadroomLinear),
+    baseline_hdr_headroom: baselineHeadroom,
     altr: [],
   };
 
+  if (baselineHeadroom <= 0) {
+    return agtm;
+  }
+
   for (let i = 0; i < numCurves; ++i) {
     // Space out curves evenly in log space.
-    const targetHeadroomLog2 =
-      (i * Math.log2(contentHeadroomLinear)) / numCurves;
+    const targetHeadroomLog2 = (i * baselineHeadroom) / numCurves;
     const targetHeadroomLinear = exp2(targetHeadroomLog2);
     const tmo = tmoFactory(targetHeadroomLinear);
     agtm.altr.push({
@@ -503,9 +515,13 @@ function generateRwtmo(
   referenceWhite = 203,
   baselineHeadroomLinearOverride?: number,
 ): AgtmMetadata {
-  const contentHeadroomLinear =
+  const contentHeadroomLinear = clamp(
     baselineHeadroomLinearOverride ??
-    getConservativeBaselineHeadroomLinear(stats, referenceWhite);
+      getConservativeBaselineHeadroomLinear(stats, referenceWhite),
+    1,
+    MAX_BASELINE_HEADROOM_LINEAR,
+  );
+  const baselineHeadroom = Math.log2(contentHeadroomLinear);
 
   const kNumControlPoints = 8;
   const controlPointsT = generateControlPointsX(
@@ -518,9 +534,13 @@ function generateRwtmo(
   const agtm: AgtmMetadata = {
     hdr_reference_white: referenceWhite,
     gain_application_space_primaries: PRIMARIES_REC2020,
-    baseline_hdr_headroom: Math.log2(contentHeadroomLinear),
+    baseline_hdr_headroom: baselineHeadroom,
     altr: [],
   };
+
+  if (baselineHeadroom <= 0) {
+    return agtm;
+  }
 
   const kNumCurves = 2;
   for (let i = 0; i < kNumCurves; ++i) {
@@ -581,16 +601,24 @@ function generateHistogramBased(
   baselineHeadroomLinearOverride?: number,
 ): AgtmMetadata {
   const referenceWhite = referenceWhiteOverride ?? getHdrReferenceWhite(stats);
-  const contentHeadroomLinear =
+  const contentHeadroomLinear = clamp(
     baselineHeadroomLinearOverride ??
-    getRealBaselineHeadroomLinear(stats, referenceWhite);
+      getRealBaselineHeadroomLinear(stats, referenceWhite),
+    1,
+    MAX_BASELINE_HEADROOM_LINEAR,
+  );
+  const baselineHeadroom = Math.log2(contentHeadroomLinear);
 
   const agtm: AgtmMetadata = {
     hdr_reference_white: referenceWhite,
     gain_application_space_primaries: PRIMARIES_REC2020,
-    baseline_hdr_headroom: Math.log2(contentHeadroomLinear),
+    baseline_hdr_headroom: baselineHeadroom,
     altr: [],
   };
+
+  if (baselineHeadroom <= 0) {
+    return agtm;
+  }
 
   // RWTMO only supports 2 curves.
   // Use more curves for other types for now.
@@ -754,9 +782,12 @@ function generateChrome(
   baselineHeadroomLinearOverride?: number,
 ): AgtmMetadata {
   const referenceWhite = referenceWhiteOverride ?? 203;
-  const contentHeadroomLinear =
+  const contentHeadroomLinear = clamp(
     baselineHeadroomLinearOverride ??
-    getConservativeBaselineHeadroomLinear(stats, referenceWhite);
+      getConservativeBaselineHeadroomLinear(stats, referenceWhite),
+    1,
+    MAX_BASELINE_HEADROOM_LINEAR,
+  );
 
   const tmoFactory = (targetHeadroomLinear: number) => {
     return new ChromeToneMapper(contentHeadroomLinear, targetHeadroomLinear);
@@ -833,9 +864,12 @@ function generateLinear(
   inPqSpace = false,
 ): AgtmMetadata {
   const referenceWhite = referenceWhiteOverride ?? getHdrReferenceWhite(stats);
-  const contentHeadroomLinear =
+  const contentHeadroomLinear = clamp(
     baselineHeadroomLinearOverride ??
-    getRealBaselineHeadroomLinear(stats, referenceWhite);
+      getRealBaselineHeadroomLinear(stats, referenceWhite),
+    1,
+    MAX_BASELINE_HEADROOM_LINEAR,
+  );
 
   const tmoFactory = (targetHeadroomLinear: number) => {
     return inPqSpace
@@ -942,9 +976,10 @@ function generateHdr10p(
     hdr10pMetadata,
     contentTransfer,
   );
-  const contentHeadroomLinear = Math.max(
+  const contentHeadroomLinear = clamp(
     baselineHeadroomLinearOverride ?? contentMaxNits / referenceWhite,
     1.0,
+    MAX_BASELINE_HEADROOM_LINEAR,
   );
 
   const tmoFactory = (targetHeadroomLinear: number) => {
@@ -973,7 +1008,9 @@ function generateHdr10p(
     kNumCurves,
   );
   // Match HDR10+'s behavior which uses max(r, g, b).
-  agtm.altr[0].mix = {rgb: [0, 0, 0], max: 1, min: 0, channel: 0};
+  if (agtm.altr.length > 0) {
+    agtm.altr[0].mix = {rgb: [0, 0, 0], max: 1, min: 0, channel: 0};
+  }
   return agtm;
 }
 

@@ -178,6 +178,15 @@
           <span id="DynamicAgtmProgress"></span>
           <button type="button" id="PauseResumeDynamicAgtmButton" hidden>Pause</button>
         </label>
+        <button
+          type="button"
+          id="AgtmInvalidIndicator"
+          class="agtm-invalid-badge"
+          noalterbackground
+          hidden
+        >
+          ⚠️ Invalid 2094-50 metadata (ignored)
+        </button>
       </div>
     </fieldset>
     <fieldset>
@@ -455,12 +464,18 @@
             <input type="checkbox" id="ToggleStats" />
           </label>
 
-          <label for="ToggleJson">
+          <label for="ToggleJson" id="ToggleJsonLabel">
             2094-50
             <span class="tooltip">
               <span class="tooltip-trigger">?</span>
               <span class="tooltip-text">Displays 2094-50 metadata in JSON format.</span>
             </span>
+            <span
+              id="ToggleJsonInvalidBadge"
+              class="agtm-toggle-invalid-badge"
+              title="Invalid SMPTE ST 2094-50 metadata (ignored)"
+              hidden
+            >⚠️</span>
             <input type="checkbox" id="ToggleJson" />
           </label>
           <label for="ToggleSmpte209440" title="SMPTE 2094-40">
@@ -587,6 +602,9 @@
     <div id="AgtmPanel" class="panel panel-containing-children renderer-panel" hidden>
       <div class="panel-label">
         <span> 2094-50&nbsp; </span>
+        <span class="warning-agtm-invalid" noalterbackground hidden
+          >⚠️ Invalid 2094-50 metadata (ignored)</span
+        >
       </div>
       <div id="AgtmPreviewContainer" class="canvas-container"></div>
       <div class="save-dropdown">
@@ -609,6 +627,9 @@
     <div id="AgtmLutPanel" class="panel panel-containing-children renderer-panel" hidden>
       <div class="panel-label">
         <span> 2094-50 (3D LUT)&nbsp; </span>
+        <span class="warning-agtm-invalid" noalterbackground hidden
+          >⚠️ Invalid 2094-50 metadata (ignored)</span
+        >
         <label for="AgtmLutType">
           LUT type
           <span class="tooltip">
@@ -767,6 +788,9 @@
     <div id="LumaPanel" class="panel panel-containing-children renderer-panel" hidden>
       <div class="panel-label">
         <span>Luma</span>
+        <span class="warning-agtm-invalid" noalterbackground hidden
+          >⚠️ Invalid 2094-50 metadata (ignored)</span
+        >
         <select id="LumaMode">
           <option value="luma" selected>Luma</option>
           <option value="maxrgb">MaxRGB</option>
@@ -796,6 +820,14 @@
     </div>
 
     <div id="CurvesPanel" class="panel panel-containing-children" hidden>
+      <button
+        type="button"
+        class="agtm-panel-invalid-banner warning-agtm-invalid"
+        noalterbackground
+        hidden
+      >
+        ⚠️ Invalid SMPTE ST 2094-50 metadata (ignored). Click to view details.
+      </button>
       <button
         class="save-canvas-button save-button"
         data-panel-hash-name="curves"
@@ -953,7 +985,12 @@
     </div>
 
     <div id="Curves3dPanel" class="panel panel-containing-children" hidden>
-      <div class="panel-label"><span>2094-50 Curves (3D)</span></div>
+      <div class="panel-label">
+        <span>2094-50 Curves (3D)</span>
+        <span class="warning-agtm-invalid" noalterbackground hidden
+          >⚠️ Invalid 2094-50 metadata (ignored)</span
+        >
+      </div>
       <div id="Curves3dPlotContainer" style="width: 100%; height: 100%; min-height: 400px"></div>
       <p>
         <label for="Curves3dShowGainCurve">
@@ -1029,6 +1066,12 @@
     </div>
 
     <div id="JsonPanel" class="panel panel-containing-children" hidden>
+      <div
+        id="AgtmValidationError"
+        class="agtm-validation-error"
+        role="alert"
+        hidden
+      ></div>
       <textarea style="flex-grow: 1; resize: none; border: none; font-family: monospace"></textarea>
       <div class="save-dropdown">
         <button

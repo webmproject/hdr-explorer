@@ -44,40 +44,78 @@ export function readScaledU16(
 
 /** Parses AGTM metadata from a bitstream. */
 export function parseAgtm(stream: Bitstream): AgtmMetadata | null {
-  const kApplicationVersion = 0;
-  const applicationVersion = stream.readBits(3);
-  const minimumApplicationVersion = stream.readBits(3);
-  if (minimumApplicationVersion === -1) return null;
-  if (minimumApplicationVersion > kApplicationVersion) {
-    console.warn(
-      `Version not supported: SMPTE ST 2094-50 minimum application version is ` +
-        `set to ${minimumApplicationVersion} but this parser only supports up to version ${kApplicationVersion}`,
-    );
-    return null;
-  }
-  stream.skipBits(2); // reserved
+  let truncated = false;
+  const readBits = (n: number): number => {
+    if (truncated) return 0;
+    const val = stream.readBits(n);
+    if (val === -1) {
+      truncated = true;
+      return 0;
+    }
+    return val;
+  };
+  const readU16 = (scale = 1, shift = 0, min = 0, max = 65535): number => {
+    const value = readBits(16);
+    if (truncated) return 0;
+    return (clamp(value, min, max) - shift) / scale;
+  };
 
-  const hasCustomHdrReferenceWhiteFlag = stream.readBits(1) === 1;
-  const hasAdaptiveToneMapFlag = stream.readBits(1) === 1;
-  stream.skipBits(6); // reserved bits
+  const kApplicationVersion = 0;
+  readBits(3); // application_version
+  const minimumApplicationVersion = readBits(3);
+  if (truncated) {
+    return {
+      altr: [],
+      hdr_reference_white: 203,
+      baseline_hdr_headroom: 0,
+      parse_errors: [
+        'Unexpected end of SMPTE ST 2094-50 bitstream while reading header.',
+      ],
+    };
+  }
+  if (minimumApplicationVersion > kApplicationVersion) {
+    const message =
+      `Unsupported SMPTE ST 2094-50 minimum_application_version: ` +
+      `${minimumApplicationVersion} (this parser only supports up to version ${kApplicationVersion}).`;
+    return {
+      altr: [],
+      hdr_reference_white: 203,
+      baseline_hdr_headroom: 0,
+      parse_errors: [message],
+    };
+  }
+  readBits(2); // reserved
+
+  const hasCustomHdrReferenceWhiteFlag = readBits(1) === 1;
+  const hasAdaptiveToneMapFlag = readBits(1) === 1;
+  readBits(6); // reserved bits
   let hdrReferenceWhite = 203;
   if (hasCustomHdrReferenceWhiteFlag) {
-    hdrReferenceWhite = readScaledU16(stream, 5, 0, 1, 50000);
+    hdrReferenceWhite = readU16(5, 0, 1, 50000);
   }
 
   if (!hasAdaptiveToneMapFlag) {
-    return null;
+    const result: AgtmMetadata = {
+      altr: [],
+      has_adaptive_tone_map_flag: false,
+      hdr_reference_white: hdrReferenceWhite,
+      baseline_hdr_headroom: 0,
+    };
+    if (truncated) {
+      result.parse_errors = ['Unexpected end of SMPTE ST 2094-50 bitstream.'];
+    }
+    return result;
   }
 
-  const baselineHdrHeadroom = readScaledU16(stream, 10000, 0, 0, 60000);
+  const baselineHdrHeadroom = readU16(10000, 0, 0, 60000);
 
-  const useReferenceWhiteToneMapping = stream.readBits(1) === 1;
-  // SMPTE ST 2094-41 Appendix C.3.8.
+  const useReferenceWhiteToneMapping = readBits(1) === 1;
+  // SMPTE ST 2094-50 Annex C.3.8.
   if (useReferenceWhiteToneMapping) {
-    stream.skipBits(7); // reserved
+    readBits(7); // reserved
     const mix: ComponentMix = {rgb: [0, 0, 0], max: 1, min: 0, channel: 0};
-    const altrList = [];
-    if (baselineHdrHeadroom > 0) {
+    const altrList: Altr[] = [];
+    if (!truncated && baselineHdrHeadroom > 0) {
       for (let i = 0; i < 2; ++i) {
         const headroom =
           i === 0
@@ -118,22 +156,36 @@ export function parseAgtm(stream: Bitstream): AgtmMetadata | null {
             m: (x * m - y) / (Math.LN2 * x * y),
           });
         }
-        altrList.push({headroom, curve, mix});
+        altrList.push({
+          headroom,
+          curve,
+          mix: {
+            rgb: [...mix.rgb],
+            max: mix.max,
+            min: mix.min,
+            channel: mix.channel,
+          },
+        });
       }
     }
-    const primaries = PRIMARIES_REC2020;
-    return {
+    const result: AgtmMetadata = {
       altr: altrList,
-      gain_application_space_primaries: primaries,
+      has_adaptive_tone_map_flag: true,
+      gain_application_space_primaries: PRIMARIES_REC2020,
       hdr_reference_white: hdrReferenceWhite,
       baseline_hdr_headroom: baselineHdrHeadroom,
     };
+    if (truncated) {
+      result.parse_errors = ['Unexpected end of SMPTE ST 2094-50 bitstream.'];
+    }
+    return result;
   }
 
-  const numAltr = stream.readBits(3);
-  const gainApplicationChromaticitiesMode = stream.readBits(2);
-  const hasCommonMixParamsFlag = stream.readBits(1) === 1;
-  const hasCommonCurveParamsFlag = stream.readBits(1) === 1;
+  // SMPTE ST 2094-50 Table C.3 / Clause C.3.4: NumAlternateImages = min(num_alternate_images, 4).
+  const numAltr = Math.min(readBits(3), 4);
+  const gainApplicationChromaticitiesMode = readBits(2);
+  const hasCommonMixParamsFlag = readBits(1) === 1;
+  const hasCommonCurveParamsFlag = readBits(1) === 1;
 
   let primaries: number | undefined;
   let chromaticities: number[] | undefined;
@@ -146,21 +198,21 @@ export function parseAgtm(stream: Bitstream): AgtmMetadata | null {
   } else {
     chromaticities = [];
     for (let i = 0; i < 8; ++i) {
-      chromaticities.push(readScaledU16(stream, 50000, 0, 0, 50000));
+      chromaticities.push(readU16(50000, 0, 0, 50000));
     }
   }
 
-  const altrList = [];
+  const altrList: Altr[] = [];
   let commonMix: ComponentMix = {rgb: [0, 0, 0], max: 1, min: 0, channel: 0};
   let commonCurve: Point2[] = [];
   let commonCurveLength = 0;
   let commonUsePchipSlope = false;
 
-  for (let i = 0; i < numAltr; ++i) {
-    const headroom = readScaledU16(stream, 10000, 0, 0, 60000);
+  for (let i = 0; i < numAltr && !truncated; ++i) {
+    const headroom = readU16(10000, 0, 0, 60000);
     let mix: ComponentMix = {rgb: [0, 0, 0], max: 1, min: 0, channel: 0};
     if (i === 0 || !hasCommonMixParamsFlag) {
-      const componentMixingType = stream.readBits(2);
+      const componentMixingType = readBits(2);
       switch (componentMixingType) {
         case 0:
           mix = {
@@ -186,15 +238,15 @@ export function parseAgtm(stream: Bitstream): AgtmMetadata | null {
             channel: 0,
           };
           break;
-        case 3:
+        case 3: {
           const coeffs = [0, 0, 0, 0, 0, 0];
           const coeffsPresent: boolean[] = [];
           for (let c = 0; c < 6; ++c) {
-            coeffsPresent.push(stream.readBits(1) === 1);
+            coeffsPresent.push(readBits(1) === 1);
           }
           for (let c = 0; c < 6; ++c) {
             if (coeffsPresent[c]) {
-              coeffs[c] = readScaledU16(stream, 50000);
+              coeffs[c] = readU16(50000, 0, 0, 50000);
             }
           }
           mix = {
@@ -204,6 +256,7 @@ export function parseAgtm(stream: Bitstream): AgtmMetadata | null {
             channel: coeffs[5],
           };
           break;
+        }
         default:
           break;
       }
@@ -220,24 +273,29 @@ export function parseAgtm(stream: Bitstream): AgtmMetadata | null {
       }
 
       if (componentMixingType !== 3) {
-        stream.skipBits(6); // reserved
+        readBits(6); // reserved
       }
       if (i === 0) {
         commonMix = mix;
       }
     } else {
-      mix = commonMix;
+      mix = {
+        rgb: [commonMix.rgb[0], commonMix.rgb[1], commonMix.rgb[2]],
+        max: commonMix.max,
+        min: commonMix.min,
+        channel: commonMix.channel,
+      };
     }
 
     let curveLength = 0;
     let usePchipSlope = false;
     let curve: Point2[] = [];
     if (i === 0 || !hasCommonCurveParamsFlag) {
-      curveLength = stream.readBits(5) + 1;
-      usePchipSlope = stream.readBits(1) === 1;
-      stream.skipBits(2); // reserved
+      curveLength = readBits(5) + 1;
+      usePchipSlope = readBits(1) === 1;
+      readBits(2); // reserved
       for (let j = 0; j < curveLength; ++j) {
-        curve.push({x: readScaledU16(stream, 1000, 0, 0, 64000), y: 0});
+        curve.push({x: readU16(1000, 0, 0, 64000), y: 0});
       }
       if (i === 0) {
         commonCurve = curve;
@@ -252,7 +310,7 @@ export function parseAgtm(stream: Bitstream): AgtmMetadata | null {
 
     const sign = baselineHdrHeadroom < headroom ? 1 : -1;
     for (let j = 0; j < curveLength; ++j) {
-      curve[j].y = readScaledU16(stream, 10000, 0, 0, 60000) * sign;
+      curve[j].y = readU16(10000, 0, 0, 60000) * sign;
     }
 
     if (usePchipSlope) {
@@ -265,7 +323,7 @@ export function parseAgtm(stream: Bitstream): AgtmMetadata | null {
       }
     } else {
       for (let j = 0; j < curveLength; ++j) {
-        const theta = readScaledU16(stream, 36000 / Math.PI, 18000, 1, 35999);
+        const theta = readU16(36000 / Math.PI, 18000, 1, 35999);
         curve[j].m = Math.tan(theta);
       }
     }
@@ -277,11 +335,16 @@ export function parseAgtm(stream: Bitstream): AgtmMetadata | null {
     altrList.push(altr);
   }
 
-  return {
+  const result: AgtmMetadata = {
     altr: altrList,
+    has_adaptive_tone_map_flag: true,
     gain_application_space_primaries: primaries,
     gain_application_space_chromaticities: chromaticities,
     hdr_reference_white: hdrReferenceWhite,
     baseline_hdr_headroom: baselineHdrHeadroom,
   };
+  if (truncated) {
+    result.parse_errors = ['Unexpected end of SMPTE ST 2094-50 bitstream.'];
+  }
+  return result;
 }

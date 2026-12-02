@@ -76,8 +76,13 @@ export class PiecewiseCubic {
         const x1 = this.controlPoints[i + 1].x;
         const y0 = this.controlPoints[i].y;
         const y1 = this.controlPoints[i + 1].y;
-        const m0 = this.controlPoints[i].m!;
-        const m1 = this.controlPoints[i + 1].m!;
+        if (x1 === x0) {
+          result.y = y0;
+          result.m = this.controlPoints[i].m ?? 0;
+          return result;
+        }
+        const m0 = this.controlPoints[i].m ?? 0;
+        const m1 = this.controlPoints[i + 1].m ?? 0;
 
         // Normalize to the unit interval
         const t = (x - x0) / (x1 - x0);

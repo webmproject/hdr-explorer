@@ -478,11 +478,30 @@ export const TRANSFER_HLG = 18;
 // Not in CICP. Based on the JzAzBz color space.
 export const TRANSFER_JZ = 42; // Arbitrary enum value.
 
+const VALID_PRIMARIES_ENUMS = new Set<number>([
+  PRIMARIES_SRGB,
+  PRIMARIES_BT470M,
+  PRIMARIES_BT470BG,
+  PRIMARIES_BT601,
+  PRIMARIES_SMPTE240,
+  PRIMARIES_GENERIC_FILM,
+  PRIMARIES_REC2020,
+  PRIMARIES_XYZ,
+  PRIMARIES_SMPTE431,
+  PRIMARIES_P3,
+  PRIMARIES_22,
+]);
+
+/** Returns true if `primaries` is a supported CICP color primaries enum. */
+export function isValidPrimariesEnum(primaries: number): boolean {
+  return VALID_PRIMARIES_ENUMS.has(primaries);
+}
+
 /**
  * Returns the CICP enum value for the given chromaticities, or null if not found.
  */
 export function getPrimariesEnum(chromaticities: number[]): number | null {
-  for (const enumValue of [1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 22]) {
+  for (const enumValue of VALID_PRIMARIES_ENUMS) {
     const enumChromaticities = getChromaticities(enumValue);
     if (
       chromaticities.length === enumChromaticities.length &&

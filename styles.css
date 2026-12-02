@@ -712,7 +712,7 @@ button:not([noalterbackground]),
 input:not([noalterbackground]),
 textarea:not([noalterbackground]),
 .mono-value:not([noalterbackground]),
-.panel-label > span {
+.panel-label > span:not([noalterbackground]) {
   background-color: var(--bg-color);
 }
 
@@ -852,4 +852,98 @@ textarea:not([noalterbackground]),
   margin-top: 8px;
   margin-bottom: 4px;
   font-family: monospace;
+}
+
+.agtm-invalid-badge {
+  background-color: #c62828;
+  color: #ffffff;
+  border: 1px solid #8e0000;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.agtm-invalid-badge:hover {
+  background-color: #a81f1f;
+  border-color: #7f0000;
+}
+
+label.agtm-invalid-toggle:not(:has(input[type="checkbox"]:checked)) {
+  background-color: #fdecea;
+  border-color: #c62828;
+  color: #b71c1c;
+  font-weight: 600;
+}
+
+.agtm-toggle-invalid-badge {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.panel-label > span.warning-agtm-invalid {
+  background-color: #c62828;
+  color: #ffffff;
+  font-weight: bold;
+  font-size: 10px;
+  opacity: 0.95;
+  cursor: pointer;
+}
+
+.panel-label > span.warning-agtm-invalid:hover {
+  background-color: #a81f1f;
+  opacity: 1;
+}
+
+.agtm-panel-invalid-banner {
+  background-color: #fdecea;
+  color: #b71c1c;
+  border: 1px solid #d32f2f;
+  border-radius: 4px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  flex-shrink: 0;
+}
+
+.agtm-panel-invalid-banner:hover {
+  background-color: #f9d6d2;
+  border-color: #b71c1c;
+}
+
+#JsonPanel.invalid-metadata {
+  border: 2px solid #d32f2f;
+  border-radius: 4px;
+  box-sizing: border-box;
+}
+
+.agtm-validation-error {
+  background-color: #fdecea;
+  color: #b71c1c;
+  border-bottom: 1px solid #d32f2f;
+  padding: 8px 10px;
+  font-size: 12px;
+  max-height: 35%;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.agtm-validation-error-title {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.agtm-validation-error ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.agtm-validation-error li {
+  margin: 2px 0;
+  font-family: monospace;
+  font-size: 11px;
+  word-break: break-word;
 }

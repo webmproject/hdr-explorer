@@ -17,6 +17,7 @@
 import {objectUrlFromSafeSource} from 'safevalues/dom';
 
 import {AgtmMetadata} from './color_helpers/agtm';
+import {validateAgtmMetadata} from './color_helpers/agtm_validator';
 import {
   PRIMARIES_REC2020,
   PRIMARIES_SRGB,
@@ -397,7 +398,10 @@ export function getMediaInfoString(media: DecodedMedia): string {
           info += `Transfer Characteristics: ${media.metadata.transferCharacteristics}\n`;
         }
         if (media.metadata.agtmMetadata) {
-          info += 'Metadata: AGTM';
+          const validation = validateAgtmMetadata(media.metadata.agtmMetadata);
+          info += validation.valid
+            ? 'Metadata: AGTM\n'
+            : `Metadata: AGTM (INVALID, ignored: ${validation.errors.join('; ')})\n`;
         }
         if (media.metadata.hdr10pMetadata) {
           info += 'Metadata: HDR10+';
@@ -428,7 +432,19 @@ export function getMediaInfoString(media: DecodedMedia): string {
       if (type === 'CICP') {
         info += ` ${meta.colourPrimaries}/${meta.transferCharacteristics}/${meta.matrixCoefficients}\n`;
       } else {
-        info += ` (from ${meta.source}), ${meta.frames.length} samples\n`;
+        info += ` (from ${meta.source}), ${meta.frames.length} samples`;
+        if (type === 'AGTM') {
+          let invalidCount = 0;
+          for (const frame of meta.frames) {
+            if (frame.agtm && !validateAgtmMetadata(frame.agtm).valid) {
+              invalidCount++;
+            }
+          }
+          if (invalidCount > 0) {
+            info += ` [${invalidCount} invalid sample(s), ignored]`;
+          }
+        }
+        info += '\n';
         if (meta.overridenMetadata) {
           const overriddenMeta = meta.overridenMetadata;
           const overridenMetaTrack =

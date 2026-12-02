@@ -425,6 +425,7 @@ export class AgtmToneMapper {
     lutOptions: LutOptions,
   ) {
     if (!this.metadata) {
+      this.gl.uniform1i(this.gl.getUniformLocation(program, 'is_identity'), 1);
       return;
     }
     const gl = this.gl;
@@ -499,6 +500,7 @@ export class AgtmToneMapper {
     const isZeroI = a.altrI.isZeroGain === true;
     const isZeroJ = a.altrJ.isZeroGain === true;
     const isIdentity =
+      m.has_adaptive_tone_map_flag === false ||
       m.altr.length === 0 ||
       (isZeroI && isZeroJ) ||
       (isZeroI && a.weightJ === 0) ||

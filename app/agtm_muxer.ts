@@ -197,7 +197,7 @@ export function makeAgtmPayload(m: AgtmMetadata): Uint8Array {
   );
 
   const hasCustomHdrReferenceWhiteFlag = m.hdr_reference_white !== 203;
-  const hasAdaptiveToneMapFlag = true;
+  const hasAdaptiveToneMapFlag = m.has_adaptive_tone_map_flag ?? true;
   dataView.setUint8(
     offset++,
     new ByteWriter()
@@ -206,8 +206,11 @@ export function makeAgtmPayload(m: AgtmMetadata): Uint8Array {
       .addBits(0 /*reserved_zero*/, 6).value,
   );
   if (hasCustomHdrReferenceWhiteFlag) {
-    writeScaledU16(dataView, offset, m.hdr_reference_white, 5);
+    writeScaledU16(dataView, offset, m.hdr_reference_white, 5, 0, 1, 50000);
     offset += 2;
+  }
+  if (!hasAdaptiveToneMapFlag) {
+    return new Uint8Array(buffer).subarray(0, offset);
   }
 
   // smpte_st_2094_50_adaptive_tone_map

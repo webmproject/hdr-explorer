@@ -19,6 +19,7 @@ import * as plotly from 'plotly.js-dist-min';
 import {Data, Layout} from 'plotly.js';
 import {AgtmMetadata} from '../color_helpers/agtm';
 import {agtmAdapt} from '../color_helpers/agtm_adapt';
+import {isAgtmMetadataValid} from '../color_helpers/agtm_validator';
 import {logGainToLinear} from '../color_helpers/gain_curve';
 import {exp2} from '../color_helpers/math_helpers';
 import {PiecewiseCubic} from '../color_helpers/piecewise_cubic';
@@ -81,10 +82,10 @@ export class Curves3dRenderer implements Renderer {
   private frameTimes: number[] = [0];
 
   /** Per-frame AGTM metadata list (with UI overrides applied). */
-  private metadataList: AgtmMetadata[] = [];
+  private metadataList: Array<AgtmMetadata | null> = [];
 
   /** Optional per-frame smoothed AGTM metadata list. */
-  private smoothedMetadataList: AgtmMetadata[] | null = null;
+  private smoothedMetadataList: Array<AgtmMetadata | null> | null = null;
 
   /** Current playback timestamp of the video in seconds. */
   private currentTime = 0;
@@ -586,10 +587,10 @@ export class Curves3dRenderer implements Renderer {
    */
   setCurvesData(
     frameTimes: number[],
-    metadataList: AgtmMetadata[],
+    metadataList: Array<AgtmMetadata | null>,
     currentTime: number,
     videoDuration: number,
-    smoothedMetadataList: AgtmMetadata[] | null = null,
+    smoothedMetadataList: Array<AgtmMetadata | null> | null = null,
   ) {
     const timeChanged = Math.abs(currentTime - this.currentTime) > 1e-5;
     this.currentTime = currentTime;
@@ -623,7 +624,11 @@ export class Curves3dRenderer implements Renderer {
    * @return Array of Z values (either log2 gain or linear SDR-relative output).
    */
   private evaluateCurveAt(meta: AgtmMetadata, yValues: number[]): number[] {
-    if (meta.altr.length === 0) {
+    if (
+      !isAgtmMetadataValid(meta) ||
+      meta.has_adaptive_tone_map_flag === false ||
+      meta.altr.length === 0
+    ) {
       return yValues.map((yVal) => (this.showGainCurve ? 0 : yVal));
     }
     const adaptation = agtmAdapt(meta, this.headroomLog2);
@@ -649,8 +654,9 @@ export class Curves3dRenderer implements Renderer {
   private computeSurface() {
     const numFrames = Math.max(1, this.frameTimes.length);
 
-    const effectiveMetadata: Array<AgtmMetadata | undefined> = [];
-    const effectiveSmoothedMetadata: Array<AgtmMetadata | undefined> = [];
+    const effectiveMetadata: Array<AgtmMetadata | null | undefined> = [];
+    const effectiveSmoothedMetadata: Array<AgtmMetadata | null | undefined> =
+      [];
     const xCoords: number[] = [];
 
     // Always populate X coordinates for every video frame timestamp so that
@@ -698,7 +704,7 @@ export class Curves3dRenderer implements Renderer {
     // HDR headroom across all frames (clamped to 64x SDR white).
     let maxY = DEFAULT_MAX_INPUT_Y;
     for (const meta of effectiveMetadata) {
-      if (meta && meta.baseline_hdr_headroom != null) {
+      if (meta && Number.isFinite(meta.baseline_hdr_headroom)) {
         maxY = Math.max(maxY, Math.min(64, exp2(meta.baseline_hdr_headroom)));
       }
     }

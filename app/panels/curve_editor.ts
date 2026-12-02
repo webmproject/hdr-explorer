@@ -20,6 +20,7 @@ import {
   getComponentMixValue,
   getGainApplicationPrimaries,
 } from '../color_helpers/agtm_adapt';
+import {isAgtmMetadataValid} from '../color_helpers/agtm_validator';
 import {
   applyHlgOotf,
   getMaxNits,
@@ -234,18 +235,17 @@ export class CurveEditor extends Base2dGraphRenderer {
       getGainApplicationPrimaries(metadata),
     );
 
-    const isIdentity = metadata.altr.length === 0;
-    const mixValues =
-      metadata.altr.length > 0
-        ? getComponentMixValue(
-            linearSdrRelative,
-            primaries,
-            metadata,
-            metadata.altr[
-              Math.max(0, Math.min(this.altrIndex, metadata.altr.length - 1))
-            ],
-          )
-        : [0, 0, 0];
+    const isIdentity = !this.hasAdaptiveToneMap(metadata);
+    const mixValues = !isIdentity
+      ? getComponentMixValue(
+          linearSdrRelative,
+          primaries,
+          metadata,
+          metadata.altr[
+            Math.max(0, Math.min(this.altrIndex, metadata.altr.length - 1))
+          ],
+        )
+      : [0, 0, 0];
 
     let gainMultipliers: number[];
     let tonemappedRgbGainSpace: number[];
@@ -313,36 +313,55 @@ export class CurveEditor extends Base2dGraphRenderer {
     this.pixelInfoEl.innerText = this.getCustomColorInfoString();
   }
 
-  setMetadata(metadata: AgtmMetadata) {
+  private hasAdaptiveToneMap(
+    metadata: AgtmMetadata | null,
+  ): metadata is AgtmMetadata {
+    return (
+      metadata !== null &&
+      metadata.has_adaptive_tone_map_flag !== false &&
+      metadata.altr.length > 0
+    );
+  }
+
+  setMetadata(metadata: AgtmMetadata | null) {
+    if (!isAgtmMetadataValid(metadata)) {
+      this.metadata = null;
+      this.altrIndex = 0;
+      this.curve = null;
+      return;
+    }
     this.metadata = structuredClone(metadata);
-    this.altrIndex =
-      this.metadata.altr.length > 0
-        ? Math.max(0, Math.min(this.altrIndex, this.metadata.altr.length - 1))
-        : 0;
-    const points =
-      this.metadata.altr.length > 0 &&
-      this.altrIndex < this.metadata.altr.length
-        ? this.metadata.altr[this.altrIndex].curve
-        : null;
-    this.curve = points ? new PiecewiseCubic(points) : null;
+    if (!this.hasAdaptiveToneMap(this.metadata)) {
+      this.altrIndex = 0;
+      this.curve = null;
+      return;
+    }
+    this.altrIndex = Math.max(
+      0,
+      Math.min(this.altrIndex, this.metadata.altr.length - 1),
+    );
+    const points = this.metadata.altr[this.altrIndex].curve;
+    this.curve = new PiecewiseCubic(points);
   }
 
   setUnsmoothedMetadata(metadata: AgtmMetadata | null) {
-    this.unsmoothedMetadata = metadata ? structuredClone(metadata) : null;
+    this.unsmoothedMetadata = isAgtmMetadataValid(metadata)
+      ? structuredClone(metadata)
+      : null;
   }
 
   setAltrIndex(index: number) {
-    this.altrIndex =
-      this.metadata && this.metadata.altr.length > 0
-        ? Math.max(0, Math.min(index, this.metadata.altr.length - 1))
-        : 0;
-    const points =
-      this.metadata &&
-      this.metadata.altr.length > 0 &&
-      this.altrIndex < this.metadata.altr.length
-        ? this.metadata.altr[this.altrIndex].curve
-        : null;
-    this.curve = points ? new PiecewiseCubic(points) : null;
+    if (!this.hasAdaptiveToneMap(this.metadata)) {
+      this.altrIndex = 0;
+      this.curve = null;
+      return;
+    }
+    this.altrIndex = Math.max(
+      0,
+      Math.min(index, this.metadata.altr.length - 1),
+    );
+    const points = this.metadata.altr[this.altrIndex].curve;
+    this.curve = new PiecewiseCubic(points);
   }
 
   setShowGainCurve(show: boolean) {
@@ -816,8 +835,9 @@ export class CurveEditor extends Base2dGraphRenderer {
 
   private drawSelectedPixelLine() {
     const metadata = this.metadata;
-    if (!this.selectedPixelRgbLinear || !metadata || metadata.altr.length === 0)
+    if (!this.selectedPixelRgbLinear || !this.hasAdaptiveToneMap(metadata)) {
       return;
+    }
 
     const multiplier = getMaxSdrRelative(
       this.contentTransfer,
@@ -863,7 +883,7 @@ export class CurveEditor extends Base2dGraphRenderer {
     this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
 
     if (this.showGainCurve && this.metadata) {
-      if (this.metadata.altr.length === 0) {
+      if (!this.hasAdaptiveToneMap(this.metadata)) {
         // Zero gain: flat line at y=0. Center the origin.
         this.graphBottomLeft.y = this.graphAreaTopY + this.graphAreaHeight / 2;
       } else {
@@ -897,16 +917,18 @@ export class CurveEditor extends Base2dGraphRenderer {
     this.drawIdentity();
     this.drawSelectedPixelLine();
     if (this.unsmoothedMetadata) {
-      for (let i = 0; i < this.unsmoothedMetadata.altr.length; ++i) {
-        this.drawCurve(
-          this.unsmoothedMetadata.altr[i],
-          1.0,
-          null,
-          0.0,
-          null,
-          i == this.altrIndex ? '#FF8800' : '#B0B0B0',
-          /* dashed= */ true,
-        );
+      if (this.hasAdaptiveToneMap(this.unsmoothedMetadata)) {
+        for (let i = 0; i < this.unsmoothedMetadata.altr.length; ++i) {
+          this.drawCurve(
+            this.unsmoothedMetadata.altr[i],
+            1.0,
+            null,
+            0.0,
+            null,
+            i == this.altrIndex ? '#FF8800' : '#B0B0B0',
+            /* dashed= */ true,
+          );
+        }
       }
       if (this.headroomLog2 != null) {
         this.drawInterpolatedCurve(
@@ -918,15 +940,17 @@ export class CurveEditor extends Base2dGraphRenderer {
       }
     }
     if (this.metadata) {
-      for (let i = 0; i < this.metadata.altr.length; ++i) {
-        this.drawCurve(
-          this.metadata.altr[i],
-          1.0,
-          null,
-          0.0,
-          null,
-          i == this.altrIndex ? '#FF0000' : '#808080',
-        );
+      if (this.hasAdaptiveToneMap(this.metadata)) {
+        for (let i = 0; i < this.metadata.altr.length; ++i) {
+          this.drawCurve(
+            this.metadata.altr[i],
+            1.0,
+            null,
+            0.0,
+            null,
+            i == this.altrIndex ? '#FF0000' : '#808080',
+          );
+        }
       }
       if (this.headroomLog2 != null) {
         this.drawInterpolatedCurve(this.headroomLog2, '#00FF00');
@@ -938,7 +962,7 @@ export class CurveEditor extends Base2dGraphRenderer {
   // Event handling
   onModelChanged() {
     if (
-      !this.metadata ||
+      !this.hasAdaptiveToneMap(this.metadata) ||
       !this.curve ||
       this.altrIndex >= this.metadata.altr.length
     ) {

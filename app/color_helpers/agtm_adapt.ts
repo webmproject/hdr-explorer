@@ -63,6 +63,9 @@ export function getGainApplicationPrimaries(
  * implicit zero gain altr (made explicit).
  */
 export function getSortedAltrsWithZeroGain(metadata: AgtmMetadata): Altr[] {
+  if (metadata.has_adaptive_tone_map_flag === false) {
+    return [getZeroGainAltr(metadata)];
+  }
   // The specification forbids having an altr headroom equal to the baseline
   // headroom, so this shouldn't happen, but remove it just in case.
   const altrs = metadata.altr.filter(
@@ -180,10 +183,13 @@ export function agtmToneMap(
   metadata: AgtmMetadata,
   adaptation: AgtmAdaptResult,
 ): number[] {
-  // SMPTE ST 2094-50 Section B.4: When there are no alternate images (N_alt = 0),
-  // no tone mapping is to be performed, and the function ToneMap evaluates to the
-  // identity regardless of targeted headroom.
-  if (metadata.altr.length === 0) {
+  // SMPTE ST 2094-50 Section 6.1.1 & B.4: When headroom-adaptive tone mapping
+  // is absent or there are no alternate images (N_alt = 0), no tone mapping is
+  // performed and ToneMap evaluates to the identity regardless of headroom.
+  if (
+    metadata.has_adaptive_tone_map_flag === false ||
+    metadata.altr.length === 0
+  ) {
     return [...sdrRelative];
   }
   const isZeroI = adaptation.altrI.isZeroGain === true;
@@ -237,7 +243,10 @@ export function grayAdaptation(
   metadata: AgtmMetadata,
   targetedHdrHeadroom: number,
 ): number {
-  if (metadata.altr.length === 0) {
+  if (
+    metadata.has_adaptive_tone_map_flag === false ||
+    metadata.altr.length === 0
+  ) {
     return sdrRelative;
   }
   const gray = [sdrRelative, sdrRelative, sdrRelative];
@@ -812,7 +821,10 @@ export function agtmToneMapWithLut(
   lut3d: Float32Array | null,
   lut1d: Float32Array | null,
 ): number[] {
-  if (metadata.altr.length === 0) {
+  if (
+    metadata.has_adaptive_tone_map_flag === false ||
+    metadata.altr.length === 0
+  ) {
     return [...sdrRelative];
   }
   const lutInputMax = getMaxSdrRelative(

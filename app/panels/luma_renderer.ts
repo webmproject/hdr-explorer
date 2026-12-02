@@ -20,6 +20,7 @@ import {
   AgtmToneMapper,
   kAgtmToneMapperGlsl,
 } from '../color_helpers/agtm_tone_map_gl';
+import {isAgtmMetadataValid} from '../color_helpers/agtm_validator';
 import {
   CHROMATICITIES_REC2020,
   kColorFunctionGlsl,
@@ -118,8 +119,22 @@ export class LumaRenderer extends BaseWebgl2Renderer {
     this.mode = mode;
   }
 
-  setMetadata(metadata: AgtmMetadata) {
-    this.agtm = new AgtmToneMapper(this.gl, metadata);
+  setMetadata(metadata: AgtmMetadata | null) {
+    if (this.agtm) {
+      this.agtm.destroy();
+      this.agtm = null;
+    }
+    if (isAgtmMetadataValid(metadata)) {
+      this.agtm = new AgtmToneMapper(this.gl, metadata);
+    }
+  }
+
+  override destroy() {
+    if (this.agtm) {
+      this.agtm.destroy();
+      this.agtm = null;
+    }
+    super.destroy();
   }
 
   setUniforms() {
@@ -192,6 +207,18 @@ export class LumaRenderer extends BaseWebgl2Renderer {
         CHROMATICITIES_REC2020[5],
         CHROMATICITIES_REC2020[6],
         CHROMATICITIES_REC2020[7],
+      );
+      this.gl.uniform3f(
+        this.gl.getUniformLocation(this.program, 'mix_rgb_i'),
+        0,
+        0,
+        0,
+      );
+      this.gl.uniform3f(
+        this.gl.getUniformLocation(this.program, 'mix_Mmc_i'),
+        0,
+        0,
+        1,
       );
     }
   }

@@ -136,4 +136,45 @@ describe('agtm_adapt zero alternate images (SMPTE ST 2094-50 Section B.4)', () =
     expect(tonemapped[1]).toBeCloseTo(128.0, 4);
     expect(tonemapped[2]).toBeCloseTo(128.0, 4);
   });
+
+  it('treats has_adaptive_tone_map_flag=false as identity even if altr is populated', () => {
+    const refWhiteOnlyWithStaleAltr: AgtmMetadata = {
+      hdr_reference_white: 300,
+      has_adaptive_tone_map_flag: false,
+      baseline_hdr_headroom: 0,
+      altr: [
+        {
+          headroom: 0,
+          mix: {rgb: [0, 0, 0], max: 1, min: 0, channel: 0},
+          curve: [],
+        },
+      ],
+    };
+
+    const altrs = getSortedAltrsWithZeroGain(refWhiteOnlyWithStaleAltr);
+    expect(altrs.length).toBe(1);
+    expect(altrs[0].isZeroGain).toBeTrue();
+
+    const adapt = agtmAdapt(refWhiteOnlyWithStaleAltr, 2.0);
+    expect(adapt.altrI.isZeroGain).toBeTrue();
+    expect(adapt.altrJ.isZeroGain).toBeTrue();
+
+    const color = [2.0, 3.0, 4.0];
+    expect(
+      agtmToneMap(color, PRIMARIES_REC2020, refWhiteOnlyWithStaleAltr, adapt),
+    ).toEqual(color);
+    expect(grayAdaptation(2.5, refWhiteOnlyWithStaleAltr, 2.0)).toBe(2.5);
+    expect(
+      agtmToneMapWithLut(
+        color,
+        PRIMARIES_REC2020,
+        TRANSFER_SRGB,
+        refWhiteOnlyWithStaleAltr,
+        2.0,
+        kLutOptionsNoLut,
+        null,
+        null,
+      ),
+    ).toEqual(color);
+  });
 });
