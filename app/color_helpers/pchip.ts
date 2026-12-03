@@ -15,8 +15,35 @@
  */
 
 /**
- * Computes PCHIP interpolation slopes for a given set of points.
- * @param x The x-coordinates of the points.
+ * Computes the clamped three-point finite difference endpoint slope per SMPTE
+ * ST 2094-50 Annex C Formulas (C.9) and (C.10).
+ */
+function threePointFiniteDifference(
+  h0: number,
+  h1: number,
+  s0: number,
+  s1: number,
+): number {
+  const den = h0 + h1;
+  if (den === 0) {
+    return 0;
+  }
+  let m = ((2 * h0 + h1) * s0 - h0 * s1) / den;
+  if (Math.sign(m) !== Math.sign(s0)) {
+    m = 0;
+  } else if (
+    Math.sign(s0) !== Math.sign(s1) &&
+    Math.abs(m) > 3 * Math.abs(s0)
+  ) {
+    m = 3 * s0;
+  }
+  return m;
+}
+
+/**
+ * Computes PCHIP interpolation slopes for a given set of points per SMPTE ST
+ * 2094-50 Annex C.
+ * @param x The x-coordinates of the points (monotonically non-decreasing).
  * @param y The y-coordinates of the points.
  * @return The slopes at each point.
  */
@@ -27,62 +54,61 @@ export function pchipInterpolationSlopes(x: number[], y: number[]): number[] {
 
   const sampleCount = x.length;
   if (sampleCount < 2) {
-    // PChip interpolation requires at least two points.
+    // PCHIP interpolation requires at least two points.
     return new Array<number>(sampleCount).fill(0);
   }
 
-  const deltaX: number[] = [];
+  const h: number[] = [];
+  const s: number[] = [];
   for (let i = 0; i < sampleCount - 1; ++i) {
-    deltaX.push(x[i + 1] - x[i]);
-  }
-
-  const directSlopes: number[] = [];
-  for (let i = 0; i < sampleCount - 1; ++i) {
-    const dy = y[i + 1] - y[i];
-    const dx = deltaX[i];
-    directSlopes.push(dx === 0 ? 0 : dy / dx);
+    const dx = x[i + 1] - x[i];
+    h.push(dx);
+    s.push(dx === 0 ? 0 : (y[i + 1] - y[i]) / dx);
   }
 
   const slopes = new Array<number>(sampleCount).fill(0);
-
   if (sampleCount === 2) {
-    slopes[0] = directSlopes[0];
-    slopes[1] = directSlopes[0];
-  } else {
-    // Boundary slopes (m0 and m1)
-    // m0: slope at the first point
-    const dx0 = deltaX[0];
-    const dx1 = deltaX[1];
-    const ds0 = directSlopes[0];
-    const ds1 = directSlopes[1];
-    const m0Num = (2 * dx0 + dx1) * ds0 - dx0 * ds1;
-    const m0Den = dx0 + dx1;
-    slopes[0] = m0Den === 0 ? 0 : m0Num / m0Den;
+    slopes[0] = s[0];
+    slopes[1] = s[0];
+    return slopes;
+  }
 
-    // m1: slope at the last point
-    const dxLast = deltaX[sampleCount - 2];
-    const dxSecondLast = deltaX[sampleCount - 3];
-    const dsLast = directSlopes[sampleCount - 2];
-    const dsSecondLast = directSlopes[sampleCount - 3];
-    const m1Num = (2 * dxLast + dxSecondLast) * dsLast - dxLast * dsSecondLast;
-    const m1Den = dxLast + dxSecondLast;
-    slopes[sampleCount - 1] = m1Den === 0 ? 0 : m1Num / m1Den;
-
-    // Internal slopes
-    for (let i = 1; i < sampleCount - 1; ++i) {
-      const dxPrev = deltaX[i - 1];
-      const dxCurr = deltaX[i];
-      const dsPrev = directSlopes[i - 1];
-      const dsCurr = directSlopes[i];
-
-      if (Math.sign(dsPrev) !== Math.sign(dsCurr)) {
+  for (let i = 0; i < sampleCount; ++i) {
+    if (i > 0 && i < sampleCount - 1 && h[i - 1] > 0 && h[i] > 0) {
+      // Interior point (Formula C.8).
+      if (
+        s[i - 1] === 0 ||
+        s[i] === 0 ||
+        Math.sign(s[i - 1]) !== Math.sign(s[i])
+      ) {
         slopes[i] = 0;
       } else {
-        const numerator = 3 * (dxPrev + dxCurr) * dsPrev * dsCurr;
-        const denominator =
-          (2 * dxPrev + dxCurr) * dsPrev + (dxPrev + 2 * dxCurr) * dsCurr;
-        slopes[i] = denominator === 0 ? 0 : numerator / denominator;
+        const num = 3 * (h[i - 1] + h[i]) * s[i - 1] * s[i];
+        const den =
+          (2 * h[i - 1] + h[i]) * s[i - 1] + (h[i - 1] + 2 * h[i]) * s[i];
+        slopes[i] = den === 0 ? 0 : num / den;
       }
+    } else if (i < sampleCount - 1 && h[i] > 0) {
+      // Left endpoint of a non-zero interval (Formula C.9).
+      if (i + 1 < sampleCount - 1 && h[i + 1] > 0) {
+        slopes[i] = threePointFiniteDifference(h[i], h[i + 1], s[i], s[i + 1]);
+      } else {
+        slopes[i] = s[i];
+      }
+    } else if (i > 0 && h[i - 1] > 0) {
+      // Right endpoint of a non-zero interval (Formula C.10).
+      if (i > 1 && h[i - 2] > 0) {
+        slopes[i] = threePointFiniteDifference(
+          h[i - 1],
+          h[i - 2],
+          s[i - 1],
+          s[i - 2],
+        );
+      } else {
+        slopes[i] = s[i - 1];
+      }
+    } else {
+      slopes[i] = 0;
     }
   }
   return slopes;
