@@ -947,3 +947,79 @@ label.agtm-invalid-toggle:not(:has(input[type="checkbox"]:checked)) {
   font-size: 11px;
   word-break: break-word;
 }
+
+.agtm-missing-badge {
+  background-color: #546e7a;
+  color: #ffffff;
+  border: 1px solid #37474f;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.agtm-missing-badge:hover {
+  background-color: #455a64;
+  border-color: #263238;
+}
+
+label.agtm-missing-toggle:not(:has(input[type="checkbox"]:checked)) {
+  background-color: #eceff1;
+  border-color: #546e7a;
+  color: #37474f;
+  font-weight: 600;
+}
+
+.agtm-toggle-missing-badge {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.panel-label > span.warning-agtm-missing {
+  background-color: #546e7a;
+  color: #ffffff;
+  font-weight: bold;
+  font-size: 10px;
+  opacity: 0.95;
+  cursor: pointer;
+}
+
+.panel-label > span.warning-agtm-missing:hover {
+  background-color: #455a64;
+  opacity: 1;
+}
+
+.agtm-panel-missing-banner {
+  background-color: #eceff1;
+  color: #37474f;
+  border: 1px solid #546e7a;
+  border-radius: 4px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  flex-shrink: 0;
+}
+
+.agtm-panel-missing-banner:hover {
+  background-color: #cfd8dc;
+  border-color: #37474f;
+}
+
+#JsonPanel.missing-metadata {
+  border: 2px solid #546e7a;
+  border-radius: 4px;
+  box-sizing: border-box;
+}
+
+.agtm-missing-notice {
+  background-color: #eceff1;
+  color: #37474f;
+  border-bottom: 1px solid #546e7a;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}

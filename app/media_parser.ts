@@ -247,6 +247,7 @@ export type HdrMetadataType = 'CICP' | ItutT35MetadataType;
 
 export interface FrameMetadata {
   presentationTimeSec: number;
+  presentationDurationSec?: number;
   agtm?: AgtmMetadata;
   hdr10p?: Hdr10pMetadata;
 }
@@ -1065,6 +1066,7 @@ class MP4Parser {
                   'bitstream (metadata OBU)',
                 ).frames.push({
                   presentationTimeSec: sample.presentationTimeSec,
+                  presentationDurationSec: sample.presentationDurationSec,
                   agtm: itutT35Payload.payload.agtm,
                   hdr10p: itutT35Payload.payload.hdr10p,
                 });
@@ -1086,6 +1088,7 @@ class MP4Parser {
                 'bitstream (SEI NALU)',
               ).frames.push({
                 presentationTimeSec: sample.presentationTimeSec,
+                presentationDurationSec: sample.presentationDurationSec,
                 hdr10p: nalu.hdr10p,
               });
             }
@@ -1096,6 +1099,7 @@ class MP4Parser {
                 'bitstream (SEI NALU)',
               ).frames.push({
                 presentationTimeSec: sample.presentationTimeSec,
+                presentationDurationSec: sample.presentationDurationSec,
                 agtm: nalu.agtm,
               });
             }
@@ -1109,6 +1113,9 @@ class MP4Parser {
       const t35Identifier = it35Box?.t35Identifier ?? new Uint8Array(0);
 
       track.samples.forEach((sample) => {
+        // An empty it35 sample represents a gap with no metadata for this
+        // sample's duration.
+        if (sample.data.length === 0) return;
         // Concatenate the configuration data from the 'it35' box with the sample data.
         const combinedData = new Uint8Array(
           t35Identifier.length + sample.data.length,
@@ -1168,7 +1175,10 @@ class MP4Parser {
           );
           if (!header) break;
           const {size, type, headerSize} = header;
-          if (sampleOffset + size > sampleDataView.byteLength) {
+          if (
+            size < headerSize ||
+            sampleOffset + size > sampleDataView.byteLength
+          ) {
             break;
           }
 
@@ -1203,6 +1213,12 @@ class MP4Parser {
             sampleOffset + headerSize,
             sampleOffset + size,
           );
+          // An empty it35 payload represents a gap with no metadata for this
+          // sample's duration.
+          if (t35Payload.length === 0) {
+            sampleOffset += size;
+            continue;
+          }
 
           const combinedData = new Uint8Array(
             t35Identifier.length + t35Payload.length,
@@ -1266,6 +1282,7 @@ class MP4Parser {
           metadataTrackId,
         ).frames.push({
           presentationTimeSec,
+          presentationDurationSec: sample.presentationDurationSec,
           agtm: t35.agtm ?? undefined,
           hdr10p: t35.hdr10p ?? undefined,
         });
@@ -1870,6 +1887,36 @@ export function findSampleIndexForTime(
 }
 
 /**
+ * Returns the frame metadata entry whose presentation interval covers `time`,
+ * or null if no entry covers `time`.
+ * `frames` must be sorted by `presentationTimeSec`.
+ */
+export function findFrameMetadataForTime(
+  frames: readonly FrameMetadata[],
+  time: number,
+  epsilon = 1e-6,
+): FrameMetadata | null {
+  const index = findSampleIndexForTime(frames, time, epsilon);
+  if (index === null) {
+    return null;
+  }
+  const frame = frames[index];
+  if (frame.presentationDurationSec !== undefined) {
+    if (frame.presentationDurationSec > 0) {
+      if (
+        time >=
+        frame.presentationTimeSec + frame.presentationDurationSec - epsilon
+      ) {
+        return null;
+      }
+    } else if (Math.abs(time - frame.presentationTimeSec) > epsilon) {
+      return null;
+    }
+  }
+  return frame;
+}
+
+/**
  * Returns the approximate framerate of the video track.
  * @param parsedMp4 The parsed MP4 file.
  * @returns The framerate, or null if it cannot be determined.
@@ -1953,11 +2000,20 @@ function getHDRMetadata(
     if (!trackMetadata.frames || trackMetadata.frames.length === 0) {
       return {error: '(No input frame)'};
     }
-    const index = findSampleIndexForTime(trackMetadata.frames, time);
-    if (index === null) {
+    let lookupTime = time;
+    if (videoTrack.samplesSortedByPresentationTime.length > 0) {
+      const videoSampleIndex = findTrackSampleIndexForTime(videoTrack, time);
+      if (videoSampleIndex !== null) {
+        lookupTime =
+          videoTrack.samplesSortedByPresentationTime[videoSampleIndex]
+            .presentationTimeSec;
+      }
+    }
+    const frame = findFrameMetadataForTime(trackMetadata.frames, lookupTime);
+    if (frame === null) {
       return {error: '(No metadata found for frame)'};
     }
-    return trackMetadata.frames[index];
+    return frame;
   } catch (error: unknown) {
     if (error instanceof Error) {
       return {error: `(Error: ${error.message})`};
@@ -2067,6 +2123,10 @@ class WebmParser {
   hdrMetadata: {[trackId: number]: {[type: string]: HdrMetadataForTrack}} = {};
   numKeyframes = 0;
   private readonly buffer: ArrayBuffer;
+  private readonly pendingFrameMetadata: Array<{
+    frame: FrameMetadata;
+    sample: Sample;
+  }> = [];
 
   constructor(arrayBuffer: ArrayBuffer) {
     this.buffer = arrayBuffer;
@@ -2215,9 +2275,53 @@ class WebmParser {
     for (const trackId in this.tracks) {
       this.finalizeTrack(this.tracks[trackId], timecodeScale);
     }
+    this.populateFrameMetadataDurations();
+    for (const trackId in this.hdrMetadata) {
+      if (!Object.prototype.hasOwnProperty.call(this.hdrMetadata, trackId)) {
+        continue;
+      }
+      const trackMetadataMap = this.hdrMetadata[trackId];
+      for (const type in trackMetadataMap) {
+        if (!Object.prototype.hasOwnProperty.call(trackMetadataMap, type)) {
+          continue;
+        }
+        trackMetadataMap[type].frames.sort(
+          (a, b) => a.presentationTimeSec - b.presentationTimeSec,
+        );
+      }
+    }
     this.gatherSamples();
 
     return elements;
+  }
+
+  private populateFrameMetadataDurations(): void {
+    const samplePresentationDurations = new Map<Sample, number>();
+    for (const trackId in this.tracks) {
+      if (!Object.prototype.hasOwnProperty.call(this.tracks, trackId)) continue;
+      const sorted = this.tracks[trackId].samplesSortedByPresentationTime;
+      for (let i = 0; i < sorted.length; i++) {
+        let durationSec: number;
+        if (i + 1 < sorted.length) {
+          durationSec =
+            sorted[i + 1].presentationTimeSec - sorted[i].presentationTimeSec;
+        } else if (sorted[i].presentationDurationSec > 0) {
+          durationSec = sorted[i].presentationDurationSec;
+        } else if (sorted.length > 1) {
+          durationSec =
+            (sorted[i].presentationTimeSec - sorted[0].presentationTimeSec) /
+            (sorted.length - 1);
+        } else {
+          durationSec = 0;
+        }
+        samplePresentationDurations.set(sorted[i], Math.max(0, durationSec));
+      }
+    }
+    for (const {frame, sample} of this.pendingFrameMetadata) {
+      frame.presentationDurationSec =
+        samplePresentationDurations.get(sample) ??
+        sample.presentationDurationSec;
+    }
   }
 
   private processBlock(
@@ -2272,11 +2376,13 @@ class WebmParser {
                   t35.metadataType,
                   'WebM block additions',
                 );
-                meta.frames.push({
+                const frame: FrameMetadata = {
                   presentationTimeSec,
                   agtm: t35.agtm,
                   hdr10p: t35.hdr10p,
-                });
+                };
+                meta.frames.push(frame);
+                this.pendingFrameMetadata.push({frame, sample});
               }
             }
           }

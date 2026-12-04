@@ -14,10 +14,30 @@
  * limitations under the License.
  */
 
+import {makeAgtmPayload} from './agtm_muxer';
+import {AgtmMetadata} from './color_helpers/agtm';
 import {
+  ContainerBox,
   HdlrBox,
+  It35PayloadBox,
+  KeydBox,
+  KeysBox,
+  MdatBox,
+  MdhdBox,
+  MdiaBox,
   MetaBox,
+  MinfBox,
+  MoovBox,
   parseIsobmff,
+  SampleEntryBox,
+  StblBox,
+  StcoBox,
+  StscBox,
+  StsdBox,
+  StszBox,
+  SttsBox,
+  TkhdBox,
+  TrakBox,
   writeIsobmff,
 } from './isobmff';
 import {
@@ -27,13 +47,17 @@ import {
   isImageFilename,
 } from './load_media';
 import {
+  findFrameMetadataForTime,
   findSampleIndexForTime,
   findTrackSampleIndexForTime,
+  FrameMetadata,
+  getAgtmMetadata,
   getAverageFramerate,
   getCicp,
   getFirstVideoTrack,
   getLastMp4ParseError,
   getLastWebmParseError,
+  getSmpte209440Metadata,
   isKeyframe,
   OBU,
   parseMp4,
@@ -41,6 +65,16 @@ import {
   parseWebm,
   removeTrack,
 } from './media_parser';
+import {
+  EbmlMasterElement,
+  elementIsOfType,
+  findEbmlElement,
+  ID_BLOCK_GROUP,
+  ID_CLUSTER,
+  ID_SEGMENT,
+  parseEbml,
+  writeEbml,
+} from './webm';
 
 describe('media_parser', () => {
   describe('parseMp4', () => {
@@ -382,10 +416,13 @@ describe('media_parser', () => {
         metadata: null,
         arrayBuffer: null,
         parsedMedia: null,
-        parseError: "Failed to parse MP4 metadata: Invalid box size 1000 for box 'ftyp'",
+        parseError:
+          "Failed to parse MP4 metadata: Invalid box size 1000 for box 'ftyp'",
       };
       const info = getMediaInfoString(media);
-      expect(info).toContain("Error: Failed to parse MP4 metadata: Invalid box size 1000 for box 'ftyp'");
+      expect(info).toContain(
+        "Error: Failed to parse MP4 metadata: Invalid box size 1000 for box 'ftyp'",
+      );
     });
 
     it('includes parseError when media parsing failed for image', () => {
@@ -396,11 +433,14 @@ describe('media_parser', () => {
         metadata: null,
         arrayBuffer: null,
         parsedMedia: null,
-        parseError: "Failed to parse MP4 metadata: Invalid box size 1000 for box 'ftyp'",
+        parseError:
+          "Failed to parse MP4 metadata: Invalid box size 1000 for box 'ftyp'",
       };
       const info = getMediaInfoString(media);
       expect(info).toContain('Image File.');
-      expect(info).toContain("Error: Failed to parse MP4 metadata: Invalid box size 1000 for box 'ftyp'");
+      expect(info).toContain(
+        "Error: Failed to parse MP4 metadata: Invalid box size 1000 for box 'ftyp'",
+      );
     });
 
     it('returns default message when no parsed media and no error', () => {
@@ -437,7 +477,9 @@ describe('media_parser', () => {
 
   describe('decodeMedia', () => {
     it('defaults standard SDR images to sRGB transfer and primaries', async () => {
-      const response = await fetch('/data/sdr_bloat/livia-NEFZEwCTyb0-unsplash.jpg');
+      const response = await fetch(
+        '/data/sdr_bloat/livia-NEFZEwCTyb0-unsplash.jpg',
+      );
       expect(response.ok).toBeTrue();
       const blob = await response.blob();
       const decoded = await decodeMedia('livia-NEFZEwCTyb0-unsplash.jpg', blob);
@@ -476,14 +518,360 @@ describe('media_parser', () => {
       expect(hdrDecoded.metadata!.transferCharacteristics).toBe(16);
 
       // Decoding an SDR image afterwards must still default to sRGB (13 / 1).
-      const sdrResponse =
-          await fetch('/data/sdr_bloat/livia-NEFZEwCTyb0-unsplash.jpg');
+      const sdrResponse = await fetch(
+        '/data/sdr_bloat/livia-NEFZEwCTyb0-unsplash.jpg',
+      );
       expect(sdrResponse.ok).toBeTrue();
       const sdrBlob = await sdrResponse.blob();
-      const sdrDecoded =
-          await decodeMedia('livia-NEFZEwCTyb0-unsplash.jpg', sdrBlob);
+      const sdrDecoded = await decodeMedia(
+        'livia-NEFZEwCTyb0-unsplash.jpg',
+        sdrBlob,
+      );
       expect(sdrDecoded.metadata!.transferCharacteristics).toBe(13);
       expect(sdrDecoded.metadata!.colourPrimaries).toBe(1);
+    });
+  });
+
+  describe('missing metadata frame handling', () => {
+    const makeAgtm = (refWhite: number): AgtmMetadata => ({
+      hdr_reference_white: refWhite,
+      baseline_hdr_headroom: 1.0,
+      gain_application_space_primaries: 9,
+      altr: [
+        {
+          headroom: 2.0,
+          curve: [
+            {x: 0, y: 0, m: 1},
+            {x: 64, y: 1, m: 1},
+          ],
+          mix: {rgb: [0, 0, 0], max: 1, min: 0, channel: 0},
+        },
+      ],
+    });
+
+    it('matches multi-frame durations and rejects gaps in findFrameMetadataForTime', () => {
+      const frames: FrameMetadata[] = [
+        {
+          presentationTimeSec: 0.1,
+          presentationDurationSec: 0.1, // Covers [0.1, 0.2)
+          agtm: makeAgtm(100),
+        },
+        // Gap at [0.2, 0.3)
+        {
+          presentationTimeSec: 0.3,
+          presentationDurationSec: 0.05, // Covers [0.3, 0.35)
+          agtm: makeAgtm(300),
+        },
+        {
+          presentationTimeSec: 0.5,
+          presentationDurationSec: 0, // Zero-duration exact match only
+          agtm: makeAgtm(500),
+        },
+      ];
+
+      expect(findFrameMetadataForTime(frames, 0.05)).toBeNull();
+      expect(
+        findFrameMetadataForTime(frames, 0.1)?.agtm?.hdr_reference_white,
+      ).toBe(100);
+      expect(
+        findFrameMetadataForTime(frames, 0.15)?.agtm?.hdr_reference_white,
+      ).toBe(100);
+      expect(findFrameMetadataForTime(frames, 0.2)).toBeNull();
+      expect(findFrameMetadataForTime(frames, 0.25)).toBeNull();
+      expect(
+        findFrameMetadataForTime(frames, 0.3)?.agtm?.hdr_reference_white,
+      ).toBe(300);
+      expect(findFrameMetadataForTime(frames, 0.35)).toBeNull();
+      expect(
+        findFrameMetadataForTime(frames, 0.5)?.agtm?.hdr_reference_white,
+      ).toBe(500);
+      expect(findFrameMetadataForTime(frames, 0.51)).toBeNull();
+    });
+
+    it('does not carry over previous AGTM metadata on missing MP4 frames', async () => {
+      const response = await fetch('/data/lego_hlg.mp4');
+      expect(response.ok).toBeTrue();
+      const parsed = parseMp4(await response.arrayBuffer());
+      expect(parsed).not.toBeNull();
+      if (!parsed) return;
+
+      const videoTrack = getFirstVideoTrack(parsed.tracks);
+      expect(videoTrack).toBeDefined();
+      if (!videoTrack) return;
+
+      const samples = videoTrack.samplesSortedByPresentationTime;
+      expect(samples.length).toBeGreaterThan(4);
+
+      const lastSample = samples[samples.length - 1];
+      parsed.hdrMetadata[videoTrack.id]['AGTM'] = {
+        name: 'AGTM',
+        source: 'bitstream (metadata OBU)',
+        sourceTrackId: videoTrack.id,
+        frames: [
+          {
+            presentationTimeSec: samples[0].presentationTimeSec,
+            presentationDurationSec: samples[0].presentationDurationSec,
+            agtm: makeAgtm(100),
+          },
+          // Frame 1 intentionally missing.
+          {
+            presentationTimeSec: samples[2].presentationTimeSec,
+            presentationDurationSec: samples[2].presentationDurationSec,
+            agtm: makeAgtm(300),
+          },
+          {
+            presentationTimeSec: lastSample.presentationTimeSec,
+            presentationDurationSec: lastSample.presentationDurationSec,
+            agtm: makeAgtm(400),
+          },
+        ],
+      };
+
+      const frame0Meta = getAgtmMetadata(
+        parsed,
+        samples[0].presentationTimeSec,
+      );
+      expect(typeof frame0Meta).not.toBe('string');
+      expect((frame0Meta as AgtmMetadata).hdr_reference_white).toBe(100);
+
+      // Mid-frame timestamp still snaps to frame 0.
+      const frame0MidMeta = getAgtmMetadata(
+        parsed,
+        samples[0].presentationTimeSec +
+          samples[0].presentationDurationSec * 0.5,
+      );
+      expect(typeof frame0MidMeta).not.toBe('string');
+      expect((frame0MidMeta as AgtmMetadata).hdr_reference_white).toBe(100);
+
+      // Missing frame 1 must not reuse frame 0 metadata.
+      const frame1Meta = getAgtmMetadata(
+        parsed,
+        samples[1].presentationTimeSec,
+      );
+      expect(typeof frame1Meta).toBe('string');
+
+      const frame2Meta = getAgtmMetadata(
+        parsed,
+        samples[2].presentationTimeSec,
+      );
+      expect(typeof frame2Meta).not.toBe('string');
+      expect((frame2Meta as AgtmMetadata).hdr_reference_white).toBe(300);
+
+      // Missing frame 3 must not reuse frame 2 metadata.
+      const frame3Meta = getAgtmMetadata(
+        parsed,
+        samples[3].presentationTimeSec,
+      );
+      expect(typeof frame3Meta).toBe('string');
+
+      // End-of-video timestamp snaps to the final video frame.
+      const endOfVideoMeta = getAgtmMetadata(
+        parsed,
+        lastSample.presentationTimeSec + lastSample.presentationDurationSec,
+      );
+      expect(typeof endOfVideoMeta).not.toBe('string');
+      expect((endOfVideoMeta as AgtmMetadata).hdr_reference_white).toBe(400);
+
+      const info = getMediaInfoString({
+        imageBitmap: {} as ImageBitmap,
+        type: 'video',
+        imageBitmapSource: {} as HTMLVideoElement,
+        metadata: null,
+        arrayBuffer: null,
+        parsedMedia: parsed,
+      });
+      expect(info).toContain(
+        `[${samples.length - 3} frame(s) missing metadata, clamped]`,
+      );
+    });
+
+    it('populates WebM frame durations and rejects missing frames', async () => {
+      const response = await fetch('/data/motion_floor_to_sky_vp9_hdr10p.webm');
+      expect(response.ok).toBeTrue();
+      const parsed = parseWebm(await response.arrayBuffer());
+      expect(parsed).not.toBeNull();
+      if (!parsed) return;
+
+      const videoTrack = getFirstVideoTrack(parsed.tracks);
+      expect(videoTrack).toBeDefined();
+      if (!videoTrack) return;
+
+      const hdr10p = parsed.hdrMetadata[videoTrack.id]['HDR10+'];
+      expect(hdr10p.frames.length).toBeGreaterThan(2);
+      for (const frame of hdr10p.frames) {
+        expect(frame.presentationDurationSec).toBeGreaterThan(0);
+      }
+
+      // Drop frame 1 metadata to verify no carry-over from frame 0.
+      const samples = videoTrack.samplesSortedByPresentationTime;
+      hdr10p.frames.splice(1, 1);
+
+      expect(
+        typeof getSmpte209440Metadata(parsed, samples[0].presentationTimeSec),
+      ).not.toBe('string');
+      expect(
+        typeof getSmpte209440Metadata(parsed, samples[1].presentationTimeSec),
+      ).toBe('string');
+      expect(
+        typeof getSmpte209440Metadata(parsed, samples[2].presentationTimeSec),
+      ).not.toBe('string');
+    });
+
+    it('skips empty mebx it35 sub-box payloads and ignores malformed sub-box headers', () => {
+      const makeMebxSubBox = (
+        size: number,
+        type: string,
+        payload: Uint8Array,
+      ): Uint8Array => {
+        const bytes = new Uint8Array(8 + payload.length);
+        const view = new DataView(bytes.buffer);
+        view.setUint32(0, size);
+        for (let i = 0; i < 4; i++) {
+          view.setUint8(4 + i, type.charCodeAt(i));
+        }
+        bytes.set(payload, 8);
+        return bytes;
+      };
+
+      const agtmPayload = makeAgtmPayload(makeAgtm(250));
+      const validSample = makeMebxSubBox(
+        8 + agtmPayload.length,
+        'k001',
+        agtmPayload,
+      );
+      const emptyPayloadSample = makeMebxSubBox(8, 'k001', new Uint8Array(0));
+      // Malformed sub-box whose declared size is smaller than the 8-byte header.
+      const malformedSample = makeMebxSubBox(4, 'k001', new Uint8Array(0));
+
+      const mdatData = new Uint8Array(
+        validSample.length + emptyPayloadSample.length + malformedSample.length,
+      );
+      mdatData.set(validSample, 0);
+      mdatData.set(emptyPayloadSample, validSample.length);
+      mdatData.set(
+        malformedSample,
+        validSample.length + emptyPayloadSample.length,
+      );
+
+      const moov = new MoovBox('moov');
+      const trak = new TrakBox('trak');
+      const tkhd = new TkhdBox('tkhd');
+      tkhd.trackId = 1;
+      const mdia = new MdiaBox('mdia');
+      const mdhd = new MdhdBox('mdhd');
+      mdhd.timescale = 30;
+      const hdlr = new HdlrBox('hdlr');
+      hdlr.handlerType = 'meta';
+      const minf = new MinfBox('minf');
+      const stbl = new StblBox('stbl');
+      const stsd = new StsdBox('stsd');
+      const mebx = new SampleEntryBox('mebx');
+      mebx.dataReferenceIndex = 1;
+      const keys = new KeysBox('keys');
+      const localKey = new ContainerBox('k001');
+      const keyd = new KeydBox('keyd');
+      keyd.keyNamespace = 'me4c';
+      keyd.keyValue = 'it35';
+      const setu = new It35PayloadBox('setu');
+      setu.t35Identifier = new Uint8Array([0xb5, 0x00, 0x90, 0x00, 0x01]);
+      localKey.children.push(keyd, setu);
+      keys.children.push(localKey);
+      mebx.children.push(keys);
+      stsd.children.push(mebx);
+
+      const stts = new SttsBox('stts');
+      stts.entries = [{sampleCount: 3, sampleDelta: 1}];
+      const stsc = new StscBox('stsc');
+      stsc.entries = [
+        {firstChunk: 1, samplesPerChunk: 3, sampleDescriptionIndex: 1},
+      ];
+      const stsz = new StszBox('stsz');
+      stsz.sampleCount = 3;
+      stsz.sampleSizes = [
+        validSample.length,
+        emptyPayloadSample.length,
+        malformedSample.length,
+      ];
+      const stco = new StcoBox('stco');
+      stco.chunkOffsets = [0];
+
+      stbl.children.push(stsd, stts, stsc, stsz, stco);
+      minf.children.push(stbl);
+      mdia.children.push(mdhd, hdlr, minf);
+      trak.children.push(tkhd, mdia);
+      moov.children.push(trak);
+      moov.updateSize();
+      stco.chunkOffsets = [moov.size + 8];
+      moov.updateSize();
+
+      const mdat = new MdatBox('mdat');
+      mdat.data = mdatData;
+      mdat.updateSize();
+
+      const parsed = parseMp4(writeIsobmff([moov, mdat]));
+      expect(parsed).not.toBeNull();
+      if (!parsed) return;
+
+      const agtmTrack = parsed.hdrMetadata[1]?.['AGTM'];
+      expect(agtmTrack).toBeDefined();
+      expect(agtmTrack?.frames.length).toBe(1);
+      expect(agtmTrack?.frames[0].agtm?.hdr_reference_white).toBe(250);
+      expect(agtmTrack?.frames[0].agtm?.parse_errors).toBeUndefined();
+    });
+
+    it('assigns positive duration to out-of-order WebM final presentation frame', async () => {
+      const response = await fetch('/data/motion_floor_to_sky_vp9_hdr10p.webm');
+      expect(response.ok).toBeTrue();
+      const elements = parseEbml(await response.arrayBuffer());
+      const segment = findEbmlElement(elements, ID_SEGMENT, EbmlMasterElement);
+      expect(segment).not.toBeNull();
+      if (!segment) return;
+
+      const clusters = segment.children.filter((el): el is EbmlMasterElement =>
+        elementIsOfType(el, ID_CLUSTER, EbmlMasterElement),
+      );
+      expect(clusters.length).toBeGreaterThan(0);
+      const lastCluster = clusters[clusters.length - 1];
+      const blockGroupIndices: number[] = [];
+      for (let i = 0; i < lastCluster.children.length; i++) {
+        if (
+          elementIsOfType(
+            lastCluster.children[i],
+            ID_BLOCK_GROUP,
+            EbmlMasterElement,
+          )
+        ) {
+          blockGroupIndices.push(i);
+        }
+      }
+      expect(blockGroupIndices.length).toBeGreaterThanOrEqual(2);
+
+      // Swap the final two BlockGroups so the last presentation-order frame
+      // precedes the last decode-order frame (simulating B-frame reordering).
+      const secondLastIdx = blockGroupIndices[blockGroupIndices.length - 2];
+      const lastIdx = blockGroupIndices[blockGroupIndices.length - 1];
+      const tmp = lastCluster.children[secondLastIdx];
+      lastCluster.children[secondLastIdx] = lastCluster.children[lastIdx];
+      lastCluster.children[lastIdx] = tmp;
+
+      const parsed = parseWebm(writeEbml(elements));
+      expect(parsed).not.toBeNull();
+      if (!parsed) return;
+
+      const videoTrack = getFirstVideoTrack(parsed.tracks);
+      expect(videoTrack).toBeDefined();
+      if (!videoTrack) return;
+
+      const hdr10p = parsed.hdrMetadata[videoTrack.id]['HDR10+'];
+      const lastFrame = hdr10p.frames[hdr10p.frames.length - 1];
+      expect(lastFrame.presentationDurationSec).toBeGreaterThan(0);
+      expect(
+        findFrameMetadataForTime(
+          hdr10p.frames,
+          lastFrame.presentationTimeSec +
+            (lastFrame.presentationDurationSec ?? 0) * 0.5,
+        ),
+      ).toBe(lastFrame);
     });
   });
 });

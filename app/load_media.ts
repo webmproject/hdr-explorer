@@ -27,6 +27,7 @@ import {
 import {Hdr10pMetadata} from './color_helpers/hdr10p';
 import {getAgtmFromIcc, getIccFromPng} from './icc';
 import {
+  findFrameMetadataForTime,
   getAgtmMetadata,
   getCicp,
   getFirstVideoTrack,
@@ -442,6 +443,23 @@ export function getMediaInfoString(media: DecodedMedia): string {
           }
           if (invalidCount > 0) {
             info += ` [${invalidCount} invalid sample(s), ignored]`;
+          }
+          const track = parsed.tracks[Number(trackId)];
+          if (track && track.samplesSortedByPresentationTime.length > 0) {
+            let missingCount = 0;
+            for (const sample of track.samplesSortedByPresentationTime) {
+              if (
+                !findFrameMetadataForTime(
+                  meta.frames,
+                  sample.presentationTimeSec,
+                )?.agtm
+              ) {
+                missingCount++;
+              }
+            }
+            if (missingCount > 0) {
+              info += ` [${missingCount} frame(s) missing metadata, clamped]`;
+            }
           }
         }
         info += '\n';

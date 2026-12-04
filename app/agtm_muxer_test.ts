@@ -17,6 +17,15 @@
 import {arePayloadsEqual, makeAgtmPayload, muxAgtmMetadata} from './agtm_muxer';
 import {AgtmMetadata} from './color_helpers/agtm';
 import {
+  It35SampleEntryBox,
+  MoovBox,
+  StszBox,
+  TrakBox,
+  findBox,
+  parseIsobmff,
+  writeIsobmff,
+} from './isobmff';
+import {
   ParsedMedia,
   getAgtmMetadata,
   getFirstVideoTrack,
@@ -256,5 +265,59 @@ describe('agtm_muxer', () => {
         referenceWhites[Math.min(i, metadataList.length - 1)],
       );
     }
+  });
+
+  it('treats empty it35 samples as missing metadata rather than carrying over', async () => {
+    const response = await fetch('/data/lego_hlg.mp4');
+    expect(response.ok).toBeTrue();
+    const arrayBuffer = await response.arrayBuffer();
+
+    const muxedBuffer = muxAgtmMetadata(arrayBuffer, [
+      {...sampleAgtm, hdr_reference_white: 100},
+      {...sampleAgtm, hdr_reference_white: 203},
+    ]);
+    expect(muxedBuffer).not.toBeNull();
+    if (!muxedBuffer) return;
+
+    // Replace the second it35 sample (frames 1..end) with a 0-byte empty sample.
+    const boxes = parseIsobmff(muxedBuffer);
+    const moov = findBox(boxes, 'moov', MoovBox);
+    expect(moov).not.toBeNull();
+    if (!moov) return;
+
+    let modifiedIt35 = false;
+    for (const child of moov.children) {
+      if (!(child instanceof TrakBox)) continue;
+      if (!child.getDescendant('it35', It35SampleEntryBox)) continue;
+      const stsz = child.getDescendant('stsz', StszBox);
+      expect(stsz).not.toBeNull();
+      if (stsz && stsz.sampleSizes.length === 2) {
+        stsz.sampleSizes[1] = 0;
+        modifiedIt35 = true;
+      }
+    }
+    expect(modifiedIt35).toBeTrue();
+
+    const parsed = parseMp4(writeIsobmff(boxes));
+    expect(parsed).not.toBeNull();
+    if (!parsed) return;
+
+    const videoTrack = getFirstVideoTrack(parsed.tracks);
+    expect(videoTrack).toBeDefined();
+    if (!videoTrack) return;
+
+    const agtmTrack = parsed.hdrMetadata[videoTrack.id]?.['AGTM'];
+    expect(agtmTrack).toBeDefined();
+    // Empty second sample is skipped cleanly without creating a parse_errors entry.
+    expect(agtmTrack?.frames.length).toBe(1);
+
+    const frame0 = videoTrack.samplesSortedByPresentationTime[0];
+    const frame1 = videoTrack.samplesSortedByPresentationTime[1];
+    const meta0 = getAgtmMetadata(parsed, frame0.presentationTimeSec);
+    expect(typeof meta0).not.toBe('string');
+    expect((meta0 as AgtmMetadata).hdr_reference_white).toBe(100);
+
+    const meta1 = getAgtmMetadata(parsed, frame1.presentationTimeSec);
+    expect(typeof meta1).toBe('string');
   });
 });

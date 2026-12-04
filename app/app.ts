@@ -69,7 +69,9 @@ import {
   getMediaInfoString,
 } from './load_media';
 import {
+  findFrameMetadataForTime,
   findTrackSampleIndexForTime,
+  getAgtmMetadata,
   getAverageFramerate,
   getFirstVideoTrack,
   getSmpte209440Metadata,
@@ -484,6 +486,7 @@ const cancelDynamicAgtmButtonEl = getButtonElement('CancelDynamicAgtmButton');
 const saveAgtmDropdownButtonEl = getButtonElement('SaveAgtmDropdownButton');
 const saveAllJsonButtonEl = getButtonElement('SaveAllJsonButton');
 const saveJsonDropdownButtonEl = getButtonElement('SaveJsonDropdownButton');
+const saveCurrentJsonButtonEl = getButtonElement('SaveCurrentJsonButton');
 const saveCurrentBinaryAgtmButtonEl = getButtonElement(
   'SaveCurrentBinaryAgtmButton',
 );
@@ -505,11 +508,17 @@ const simWarnings = Array.from(
 ) as HTMLElement[];
 
 const agtmValidationErrorEl = getHTMLElement('AgtmValidationError');
+const agtmMissingNoticeEl = getHTMLElement('AgtmMissingNotice');
 const agtmInvalidIndicatorEl = getButtonElement('AgtmInvalidIndicator');
+const agtmMissingIndicatorEl = getButtonElement('AgtmMissingIndicator');
 const toggleJsonLabelEl = getHTMLElement('ToggleJsonLabel');
 const toggleJsonInvalidBadgeEl = getHTMLElement('ToggleJsonInvalidBadge');
+const toggleJsonMissingBadgeEl = getHTMLElement('ToggleJsonMissingBadge');
 const agtmInvalidWarnings = Array.from(
   document.getElementsByClassName('warning-agtm-invalid'),
+) as HTMLElement[];
+const agtmMissingWarnings = Array.from(
+  document.getElementsByClassName('warning-agtm-missing'),
 ) as HTMLElement[];
 
 const permissionDialogEl = document.getElementById(
@@ -703,8 +712,8 @@ let isApplyingStateFromHash = false;
 // SMPTE 2094-50 metadata
 let agtmMetadataType: AgtmMetadataType | 'fromfile' | 'custom' =
   kDefaultAgtmMetadataType;
-let agtmMetadata: AgtmMetadata = kDefaultMetadata;
-let originalAgtmMetadata: AgtmMetadata = kDefaultMetadata;
+let agtmMetadata: AgtmMetadata | null = kDefaultMetadata;
+let originalAgtmMetadata: AgtmMetadata | null = kDefaultMetadata;
 let hdrReferenceWhiteOverridden = false;
 let baselineHeadroomLinearOverridden = false;
 let gainApplicationSpacePrimariesOverridden = false;
@@ -720,7 +729,7 @@ let dynamicAgtmComputedStats: Array<ComputedStats | null> | null = null;
 // underlying source array reference or its length (as frames are incrementally
 // computed) changes.
 interface SmoothedAgtmCache {
-  smoothedList: AgtmMetadata[];
+  smoothedList: Array<AgtmMetadata | null>;
   sourceArray: Array<AgtmMetadata | null>;
   sourceLength: number;
 }
@@ -745,13 +754,21 @@ function getEffectiveAgtmMetadata(
   return isAgtmMetadataValid(metadata) ? metadata : null;
 }
 
+function isCurrentAgtmMetadataMissing(): boolean {
+  return agtmMetadata === null && agtmJsonParseError === null;
+}
+
 function isCurrentAgtmMetadataValid(): boolean {
-  return agtmJsonParseError === null && agtmValidationErrors.length === 0;
+  return (
+    agtmMetadata !== null &&
+    agtmJsonParseError === null &&
+    agtmValidationErrors.length === 0
+  );
 }
 
 function shouldPreserveUnparsedJsonText(): boolean {
   return (
-    agtmJsonParseError !== null || (agtmMetadata.parse_errors?.length ?? 0) > 0
+    agtmJsonParseError !== null || (agtmMetadata?.parse_errors?.length ?? 0) > 0
   );
 }
 
@@ -767,12 +784,17 @@ function openJsonPanel() {
 function renderAgtmValidationUi() {
   const errors = agtmValidationErrors;
   const isInvalid = errors.length > 0;
-  const tooltipText = isInvalid
+  const isMissing = !isInvalid && isCurrentAgtmMetadataMissing();
+  const invalidTooltipText = isInvalid
     ? `Invalid SMPTE ST 2094-50 metadata (ignored):\n${errors.join('\n')}\n\nClick to inspect in 2094-50 JSON panel.`
+    : '';
+  const missingTooltipText = isMissing
+    ? 'No SMPTE ST 2094-50 metadata for this frame (clamping).\n\nClick to inspect in 2094-50 JSON panel.'
     : '';
 
   const jsonPanelEl = getPanelEl('json');
   jsonPanelEl.classList.toggle('invalid-metadata', isInvalid);
+  jsonPanelEl.classList.toggle('missing-metadata', isMissing);
 
   agtmValidationErrorEl.textContent = '';
   if (isInvalid) {
@@ -790,17 +812,27 @@ function renderAgtmValidationUi() {
     agtmValidationErrorEl.appendChild(listEl);
   }
   agtmValidationErrorEl.hidden = !isInvalid;
+  agtmMissingNoticeEl.hidden = !isMissing;
 
   agtmInvalidIndicatorEl.hidden = !isInvalid;
-  agtmInvalidIndicatorEl.title = tooltipText;
+  agtmInvalidIndicatorEl.title = invalidTooltipText;
+  agtmMissingIndicatorEl.hidden = !isMissing;
+  agtmMissingIndicatorEl.title = missingTooltipText;
 
   toggleJsonInvalidBadgeEl.hidden = !isInvalid;
-  toggleJsonInvalidBadgeEl.title = tooltipText;
+  toggleJsonInvalidBadgeEl.title = invalidTooltipText;
+  toggleJsonMissingBadgeEl.hidden = !isMissing;
+  toggleJsonMissingBadgeEl.title = missingTooltipText;
   toggleJsonLabelEl.classList.toggle('agtm-invalid-toggle', isInvalid);
+  toggleJsonLabelEl.classList.toggle('agtm-missing-toggle', isMissing);
 
   for (const warning of agtmInvalidWarnings) {
     warning.hidden = !isInvalid;
-    warning.title = tooltipText;
+    warning.title = invalidTooltipText;
+  }
+  for (const warning of agtmMissingWarnings) {
+    warning.hidden = !isMissing;
+    warning.title = missingTooltipText;
   }
 }
 
@@ -1070,29 +1102,27 @@ function getCurrentVideoFrameIndex(): number {
 function getCustomAgtmMetadata(
   hdrReferenceWhite?: number,
   baselineHeadroomLinear?: number,
-): AgtmMetadata {
+): AgtmMetadata | null {
   let bestMeta: AgtmMetadata | null = null;
   if (customAgtmMetadataArray) {
     if (decodedMedia?.type === 'video' && decodedMedia.parsedMedia) {
-      const frameIdx = Math.min(
-        getCurrentVideoFrameIndex(),
-        customAgtmMetadataArray.length - 1,
-      );
-      for (let i = frameIdx; i >= 0; --i) {
-        if (customAgtmMetadataArray[i]) {
-          bestMeta = customAgtmMetadataArray[i];
-          break;
-        }
-      }
-    }
-    if (bestMeta === null) {
-      bestMeta = customAgtmMetadataArray.find((m) => m !== null) ?? null;
+      const frameIdx = getCurrentVideoFrameIndex();
+      bestMeta =
+        frameIdx >= 0 && frameIdx < customAgtmMetadataArray.length
+          ? customAgtmMetadataArray[frameIdx]
+          : null;
+    } else {
+      bestMeta = customAgtmMetadataArray[0] ?? null;
     }
   } else {
     bestMeta = customAgtmMetadata;
   }
 
-  const metadata = structuredClone(bestMeta ?? kDefaultMetadata);
+  if (bestMeta === null) {
+    return null;
+  }
+
+  const metadata = structuredClone(bestMeta);
   if (hdrReferenceWhite !== undefined) {
     metadata.hdr_reference_white = hdrReferenceWhite;
   }
@@ -1111,9 +1141,20 @@ async function getAgtmForType(
   hdr10pOverride?: Hdr10pMetadata | null,
 ): Promise<AgtmMetadata | null> {
   if (type === 'fromfile') {
-    const metadata = structuredClone(
-      decodedMedia?.metadata?.agtmMetadata ?? kDefaultMetadata,
-    );
+    let sourceMetadata: AgtmMetadata | null = null;
+    if (decodedMedia?.type === 'video' && decodedMedia.parsedMedia) {
+      const parsedAgtm = getAgtmMetadata(
+        decodedMedia.parsedMedia,
+        myVideoEl.currentTime,
+      );
+      sourceMetadata = typeof parsedAgtm === 'string' ? null : parsedAgtm;
+    } else {
+      sourceMetadata = decodedMedia?.metadata?.agtmMetadata ?? null;
+    }
+    if (sourceMetadata === null) {
+      return null;
+    }
+    const metadata = structuredClone(sourceMetadata);
     if (hdrReferenceWhite !== undefined) {
       metadata.hdr_reference_white = hdrReferenceWhite;
     }
@@ -1216,6 +1257,8 @@ async function setAgtmMetadata(
 
   // If dynamic metadata is enabled and is already computed, use that.
   if (
+    agtmMetadataType !== 'fromfile' &&
+    agtmMetadataType !== 'custom' &&
     dynamicAgtmEl.value === 'all' &&
     dynamicAgtmMetadata &&
     decodedMedia?.type === 'video'
@@ -1243,7 +1286,13 @@ async function setAgtmMetadata(
       hdrReferenceWhite,
       baselineHeadroomLinear,
     );
-    if (!newAgtmMetadata) return;
+    if (
+      newAgtmMetadata === null &&
+      agtmMetadataType !== 'fromfile' &&
+      agtmMetadataType !== 'custom'
+    ) {
+      return;
+    }
     agtmMetadata = newAgtmMetadata;
 
     // Have the panel fetch the SDR image data which might be different from the
@@ -1251,7 +1300,7 @@ async function setAgtmMetadata(
     if (
       decodedMedia !== null &&
       agtmMetadataType.startsWith('gain_map_') &&
-      agtmMetadata.base_image
+      agtmMetadata?.base_image
     ) {
       console.log(
         'Resetting the base image after computation of AGTM from gain map',
@@ -1284,13 +1333,14 @@ async function setAgtmMetadata(
   if (decodedMedia?.type === 'video' && isAgtmMetadataValid(agtmMetadata)) {
     const smoothedList = getSmoothedAgtmMetadataList();
     if (smoothedList && smoothedList.length > 0) {
-      const frameIdx = Math.min(
-        getCurrentVideoFrameIndex(),
-        smoothedList.length - 1,
-      );
-      if (smoothedList[frameIdx]) {
+      const frameIdx = getCurrentVideoFrameIndex();
+      const smoothedFrame =
+        frameIdx >= 0 && frameIdx < smoothedList.length
+          ? smoothedList[frameIdx]
+          : null;
+      if (smoothedFrame) {
         unsmoothedAgtmMetadata = agtmMetadata;
-        agtmMetadata = structuredClone(smoothedList[frameIdx]);
+        agtmMetadata = structuredClone(smoothedFrame);
         if (hdrReferenceWhite !== undefined) {
           agtmMetadata.hdr_reference_white = hdrReferenceWhite;
         }
@@ -1304,13 +1354,15 @@ async function setAgtmMetadata(
 
   originalAgtmMetadata = structuredClone(agtmMetadata);
 
-  if (gainApplicationSpacePrimariesOverridden) {
-    applyGainApplicationSpacePrimaries(agtmMetadata);
-    if (unsmoothedAgtmMetadata) {
-      applyGainApplicationSpacePrimaries(unsmoothedAgtmMetadata);
+  if (agtmMetadata !== null) {
+    if (gainApplicationSpacePrimariesOverridden) {
+      applyGainApplicationSpacePrimaries(agtmMetadata);
+      if (unsmoothedAgtmMetadata) {
+        applyGainApplicationSpacePrimaries(unsmoothedAgtmMetadata);
+      }
     }
+    setComponentMixFunction();
   }
-  setComponentMixFunction();
 
   onMetadataChanged();
 }
@@ -1441,6 +1493,9 @@ function applyOverrides(
 }
 
 function setComponentMixFunction() {
+  if (agtmMetadata === null || originalAgtmMetadata === null) {
+    return;
+  }
   const originalAltrMixes = Array.isArray(originalAgtmMetadata.altr)
     ? originalAgtmMetadata.altr.map((a) => a.mix)
     : [];
@@ -1462,51 +1517,66 @@ function getPrimariesEnumOrMinusOne(metadata: AgtmMetadata) {
 }
 
 function onMetadataChanged(preserveJsonText = false) {
+  const isMissing = isCurrentAgtmMetadataMissing();
   if (agtmJsonParseError !== null) {
     agtmValidationErrors = [agtmJsonParseError];
+  } else if (agtmMetadata === null) {
+    agtmValidationErrors = [];
   } else {
     const validation = validateAgtmMetadata(agtmMetadata);
     agtmValidationErrors = validation.valid ? [] : validation.errors;
   }
 
-  if (Number.isFinite(agtmMetadata.hdr_reference_white)) {
-    hdrReferenceWhiteSliderEl.value =
-      agtmMetadata.hdr_reference_white.toString();
-    hdrReferenceWhiteValueEl.innerText =
-      agtmMetadata.hdr_reference_white.toFixed(0);
+  if (agtmMetadata === null) {
+    hdrReferenceWhiteValueEl.innerText = 'n/a';
+    baselineHeadroomLinearValueEl.innerText = 'n/a';
+    if (!gainApplicationSpacePrimariesOverridden) {
+      gainApplicationSpacePrimariesSelectEl.value = '-1';
+    }
   } else {
-    hdrReferenceWhiteValueEl.innerText = String(
-      agtmMetadata.hdr_reference_white,
-    );
-  }
+    if (Number.isFinite(agtmMetadata.hdr_reference_white)) {
+      hdrReferenceWhiteSliderEl.value =
+        agtmMetadata.hdr_reference_white.toString();
+      hdrReferenceWhiteValueEl.innerText =
+        agtmMetadata.hdr_reference_white.toFixed(0);
+    } else {
+      hdrReferenceWhiteValueEl.innerText = String(
+        agtmMetadata.hdr_reference_white,
+      );
+    }
 
-  if (
-    Number.isFinite(agtmMetadata.baseline_hdr_headroom) &&
-    agtmMetadata.baseline_hdr_headroom >= -100 &&
-    agtmMetadata.baseline_hdr_headroom <= 100
-  ) {
-    const baselineLinear = exp2(agtmMetadata.baseline_hdr_headroom);
-    baselineHeadroomSliderEl.value = baselineLinear.toString();
-    baselineHeadroomLinearValueEl.innerText = baselineLinear.toFixed(2);
-  } else {
-    baselineHeadroomLinearValueEl.innerText = String(
-      agtmMetadata.baseline_hdr_headroom,
-    );
-  }
+    if (
+      Number.isFinite(agtmMetadata.baseline_hdr_headroom) &&
+      agtmMetadata.baseline_hdr_headroom >= -100 &&
+      agtmMetadata.baseline_hdr_headroom <= 100
+    ) {
+      const baselineLinear = exp2(agtmMetadata.baseline_hdr_headroom);
+      baselineHeadroomSliderEl.value = baselineLinear.toString();
+      baselineHeadroomLinearValueEl.innerText = baselineLinear.toFixed(2);
+    } else {
+      baselineHeadroomLinearValueEl.innerText = String(
+        agtmMetadata.baseline_hdr_headroom,
+      );
+    }
 
-  const primariesEnum = getPrimariesEnumOrMinusOne(agtmMetadata);
-  gainApplicationSpacePrimariesSelectEl.value =
-    primariesEnum === 1 || primariesEnum === 12 || primariesEnum === 9
-      ? primariesEnum.toString()
-      : '-1';
+    const primariesEnum = getPrimariesEnumOrMinusOne(agtmMetadata);
+    gainApplicationSpacePrimariesSelectEl.value =
+      primariesEnum === 1 || primariesEnum === 12 || primariesEnum === 9
+        ? primariesEnum.toString()
+        : '-1';
+  }
 
   updateResetButtonsVisibility();
 
-  if (!preserveJsonText) {
-    const textarea = getPanelEl('json').querySelector('textarea');
-    if (textarea) {
-      textarea.value = metadataToJson(agtmMetadata);
+  const textarea = getPanelEl('json').querySelector('textarea');
+  if (textarea) {
+    if (!preserveJsonText) {
+      textarea.value =
+        agtmMetadata !== null ? metadataToJson(agtmMetadata) : '';
     }
+    textarea.placeholder = isMissing
+      ? 'No SMPTE ST 2094-50 metadata for this frame (clamping).'
+      : '';
   }
   renderAgtmValidationUi();
 
@@ -1553,6 +1623,24 @@ function ensureDynamicAgtmForTemporalPanels() {
   }
 }
 
+function normalizeCustomMetadataArrayLength(
+  sourceArray: Array<AgtmMetadata | null>,
+  targetLength: number,
+): Array<AgtmMetadata | null> {
+  if (sourceArray.length === targetLength) {
+    return sourceArray;
+  }
+  if (sourceArray.length < targetLength) {
+    return [
+      ...sourceArray,
+      ...new Array<AgtmMetadata | null>(targetLength - sourceArray.length).fill(
+        null,
+      ),
+    ];
+  }
+  return sourceArray.slice(0, targetLength);
+}
+
 function updateCurves3dRenderer(renderer?: Curves3dRenderer) {
   const r = renderer ?? getRenderer('curves_3d', Curves3dRenderer);
   if (!r) return;
@@ -1583,27 +1671,55 @@ function updateCurves3dRenderer(renderer?: Curves3dRenderer) {
   }
 
   let metadataList: Array<AgtmMetadata | null>;
-  if (agtmJsonParseError !== null || !isCurrentAgtmMetadataValid()) {
+  if (
+    agtmJsonParseError !== null ||
+    (!isCurrentAgtmMetadataMissing() && !isCurrentAgtmMetadataValid())
+  ) {
     const currentTime =
       decodedMedia?.type === 'video' ? myVideoEl.currentTime : 0;
     r.setCurvesData(frameTimes, [null], currentTime, videoDuration, null);
     return;
   }
   if (rawMetadataList && rawMetadataList.length > 0) {
-    const firstNonNull =
-      rawMetadataList.find((m): m is AgtmMetadata => m !== null) ??
-      agtmMetadata;
+    const forwardFillMissing =
+      agtmMetadataType !== 'fromfile' && agtmMetadataType !== 'custom';
+    let sourceList = rawMetadataList;
+    if (agtmMetadataType === 'custom' && decodedMedia?.type === 'video') {
+      sourceList = normalizeCustomMetadataArrayLength(
+        rawMetadataList,
+        frameTimes.length,
+      );
+    }
+    const firstNonNull = forwardFillMissing
+      ? (sourceList.find((m): m is AgtmMetadata => m !== null) ?? agtmMetadata)
+      : null;
     let lastNonNull = firstNonNull;
-    metadataList = rawMetadataList.map((m) => {
-      const base = m ?? lastNonNull;
+    let overriddenBaselineHeadroom: number | undefined;
+    if (baselineHeadroomLinearOverridden) {
+      if (agtmMetadata !== null) {
+        overriddenBaselineHeadroom = agtmMetadata.baseline_hdr_headroom;
+      } else {
+        const baselineHeadroomLinear = Number(baselineHeadroomSliderEl.value);
+        overriddenBaselineHeadroom =
+          baselineHeadroomLinear > 0 ? Math.log2(baselineHeadroomLinear) : 0;
+      }
+    }
+    metadataList = sourceList.map((m) => {
+      const base = forwardFillMissing ? (m ?? lastNonNull) : m;
+      if (base === null) {
+        return null;
+      }
       lastNonNull = base;
       let candidate = base;
-      if (baselineHeadroomLinearOverridden || curvePointsOverridden) {
+      if (
+        overriddenBaselineHeadroom !== undefined ||
+        (agtmMetadata !== null && curvePointsOverridden)
+      ) {
         candidate = {...base};
-        if (baselineHeadroomLinearOverridden) {
-          candidate.baseline_hdr_headroom = agtmMetadata.baseline_hdr_headroom;
+        if (overriddenBaselineHeadroom !== undefined) {
+          candidate.baseline_hdr_headroom = overriddenBaselineHeadroom;
         }
-        if (curvePointsOverridden) {
+        if (agtmMetadata !== null && curvePointsOverridden) {
           candidate.altr = agtmMetadata.altr;
         }
       }
@@ -1617,8 +1733,8 @@ function updateCurves3dRenderer(renderer?: Curves3dRenderer) {
     decodedMedia?.type === 'video' ? myVideoEl.currentTime : 0;
   const rawSmoothed = getSmoothedAgtmMetadataList();
   const maskedSmoothed = rawSmoothed
-    ? rawSmoothed.map((m, i) =>
-        i < metadataList.length && metadataList[i] === null ? null : m,
+    ? metadataList.map((m, i) =>
+        m === null || i >= rawSmoothed.length ? null : rawSmoothed[i],
       )
     : null;
   const smoothedList =
@@ -1637,7 +1753,11 @@ function updateCurves3dRenderer(renderer?: Curves3dRenderer) {
 function updateSaveAgtmButtons() {
   const isVideo = decodedMedia?.type === 'video';
   const isFromFile = agtmMetadataType === 'fromfile';
+  const isMissing = isCurrentAgtmMetadataMissing();
   const isMetadataValid = isCurrentAgtmMetadataValid();
+  const unavailableReason = isMissing
+    ? 'No SMPTE ST 2094-50 metadata for this frame'
+    : 'Invalid SMPTE ST 2094-50 metadata';
 
   let saveDynamicDisabled = false;
   let saveDynamicTitle = '';
@@ -1650,19 +1770,23 @@ function updateSaveAgtmButtons() {
   }
   saveStaticAgtmButtonEl.disabled = saveDynamicDisabled || !isMetadataValid;
   saveStaticAgtmButtonEl.title = !isMetadataValid
-    ? 'Invalid SMPTE ST 2094-50 metadata'
+    ? unavailableReason
     : saveDynamicTitle;
   saveDynamicAgtmButtonEl.disabled =
     saveDynamicDisabled ||
     !isMetadataValid ||
     !cancelDynamicAgtmButtonEl.hidden;
   saveDynamicAgtmButtonEl.title = !isMetadataValid
-    ? 'Invalid SMPTE ST 2094-50 metadata'
+    ? unavailableReason
     : saveDynamicTitle;
+
+  saveCurrentJsonButtonEl.disabled = agtmMetadata === null;
+  saveCurrentJsonButtonEl.title =
+    agtmMetadata === null ? unavailableReason : '';
 
   saveCurrentBinaryAgtmButtonEl.disabled = !isMetadataValid;
   saveCurrentBinaryAgtmButtonEl.title = !isMetadataValid
-    ? 'Invalid SMPTE ST 2094-50 metadata'
+    ? unavailableReason
     : '';
 
   const hasDynamicMetadata =
@@ -1698,37 +1822,18 @@ function getEmbeddedAgtmMetadataList(): Array<AgtmMetadata | null> | null {
     decodedMedia.parsedMedia.hdrMetadata[videoTrack.id]?.['AGTM'];
   if (!trackMetadata || !trackMetadata.frames) return null;
 
-  // Create a dense array of metadata for all frames.
-  const numFrames = videoTrack.samples.length;
-  const metadataList = new Array<AgtmMetadata | null>(numFrames).fill(null);
-
   const frames = trackMetadata.frames;
-
-  let currentMetadata: AgtmMetadata | null = null;
-  let frameIdx = 0;
-  for (const f of frames) {
-    const targetFrameIdx =
-      findTrackSampleIndexForTime(videoTrack, f.presentationTimeSec) ?? 0;
-    while (frameIdx < targetFrameIdx) {
-      metadataList[frameIdx] = currentMetadata;
-      frameIdx++;
-    }
-    currentMetadata = f.agtm ?? null;
-    if (frameIdx < numFrames) {
-      metadataList[frameIdx] = currentMetadata;
-      frameIdx++;
-    }
-  }
-  while (frameIdx < numFrames) {
-    metadataList[frameIdx] = currentMetadata;
-    frameIdx++;
-  }
+  const metadataList = videoTrack.samplesSortedByPresentationTime.map(
+    (sample) =>
+      findFrameMetadataForTime(frames, sample.presentationTimeSec)?.agtm ??
+      null,
+  );
   cachedEmbeddedAgtmMedia = decodedMedia.parsedMedia;
   cachedEmbeddedAgtmList = metadataList;
   return metadataList;
 }
 
-function getSmoothedAgtmMetadataList(): AgtmMetadata[] | null {
+function getSmoothedAgtmMetadataList(): Array<AgtmMetadata | null> | null {
   if (agtmJsonParseError !== null) {
     return null;
   }
@@ -1987,8 +2092,11 @@ async function onVideoFramePresented(media: DecodedMedia) {
   }
 
   if (
-    (dynamicAgtmEl.value === 'all' && dynamicAgtmMetadata) ||
-    (agtmMetadataType === 'fromfile' && media.metadata?.agtmMetadata) ||
+    (agtmMetadataType !== 'fromfile' &&
+      agtmMetadataType !== 'custom' &&
+      dynamicAgtmEl.value === 'all' &&
+      dynamicAgtmMetadata) ||
+    agtmMetadataType === 'fromfile' ||
     (agtmMetadataType === 'custom' && customAgtmMetadataArray)
   ) {
     await setAgtmMetadata();
@@ -2354,6 +2462,10 @@ function resetMedia() {
   initialComputedStats = null;
   selectedPixelCoords = null;
   smoothedAgtmCache = null;
+  cachedEmbeddedAgtmMedia = null;
+  cachedEmbeddedAgtmList = null;
+  agtmMetadata = kDefaultMetadata;
+  originalAgtmMetadata = kDefaultMetadata;
   unsmoothedAgtmMetadata = null;
   agtmJsonParseError = null;
   agtmValidationErrors = [];
@@ -3347,10 +3459,14 @@ async function saveDynamicAgtmJson() {
     return;
   }
 
-  // 2. Check for ready metadata (finished dynamic, custom, or embedded).
-  let metadataArray = customAgtmMetadataArray ?? dynamicAgtmMetadata;
-  if (!metadataArray && agtmMetadataType === 'fromfile') {
+  // Check for ready metadata (finished dynamic, custom, or embedded).
+  let metadataArray: Array<AgtmMetadata | null> | null = null;
+  if (agtmMetadataType === 'fromfile') {
     metadataArray = getEmbeddedAgtmMetadataList();
+  } else if (agtmMetadataType === 'custom') {
+    metadataArray = customAgtmMetadataArray;
+  } else {
+    metadataArray = dynamicAgtmMetadata;
   }
   const smoothedJsonArray = getSmoothedAgtmMetadataList();
   if (smoothedJsonArray) {
@@ -3388,7 +3504,11 @@ async function saveDynamicAgtmJson() {
 async function saveDynamicAgtmVideo() {
   if (!decodedMedia?.arrayBuffer) return;
   if (!isCurrentAgtmMetadataValid()) {
-    showErrorToast('Cannot save invalid SMPTE ST 2094-50 metadata.');
+    showErrorToast(
+      isCurrentAgtmMetadataMissing()
+        ? 'No SMPTE ST 2094-50 metadata for this frame.'
+        : 'Cannot save invalid SMPTE ST 2094-50 metadata.',
+    );
     return;
   }
 
@@ -3434,8 +3554,12 @@ async function saveDynamicAgtmVideo() {
 }
 
 function saveStaticAgtmVideo() {
-  if (!agtmMetadata || !isCurrentAgtmMetadataValid()) {
-    showErrorToast('Cannot save invalid SMPTE ST 2094-50 metadata.');
+  if (agtmMetadata === null || !isCurrentAgtmMetadataValid()) {
+    showErrorToast(
+      isCurrentAgtmMetadataMissing()
+        ? 'No SMPTE ST 2094-50 metadata for this frame.'
+        : 'Cannot save invalid SMPTE ST 2094-50 metadata.',
+    );
     return;
   }
   downloadAgtmVideo([agtmMetadata], 'agtm');
@@ -3663,6 +3787,10 @@ export function main() {
           saveJsonDropdownButtonEl.textContent = previousText;
         }
       } else if (target.id === 'SaveCurrentJsonButton') {
+        if (agtmMetadata === null) {
+          showErrorToast('No SMPTE ST 2094-50 metadata for this frame.');
+          return;
+        }
         const json = metadataToJson(agtmMetadata);
         const filename = 'agtm_metadata.json';
         downloadBlob(
@@ -3674,8 +3802,12 @@ export function main() {
   });
 
   saveCurrentBinaryAgtmButtonEl.addEventListener('click', () => {
-    if (!isCurrentAgtmMetadataValid()) {
-      showErrorToast('Cannot save invalid SMPTE ST 2094-50 metadata.');
+    if (agtmMetadata === null || !isCurrentAgtmMetadataValid()) {
+      showErrorToast(
+        isCurrentAgtmMetadataMissing()
+          ? 'No SMPTE ST 2094-50 metadata for this frame.'
+          : 'Cannot save invalid SMPTE ST 2094-50 metadata.',
+      );
       return;
     }
     const payload = makeAgtmPayload(agtmMetadata);
@@ -3687,7 +3819,11 @@ export function main() {
   });
 
   agtmInvalidIndicatorEl.addEventListener('click', openJsonPanel);
+  agtmMissingIndicatorEl.addEventListener('click', openJsonPanel);
   for (const warning of agtmInvalidWarnings) {
+    warning.addEventListener('click', openJsonPanel);
+  }
+  for (const warning of agtmMissingWarnings) {
     warning.addEventListener('click', openJsonPanel);
   }
 
@@ -4051,7 +4187,14 @@ export function main() {
   };
   const handleVideoSeekOrPause = async () => {
     updateTimeHash();
-    if (dynamicAgtmEl.value === 'all' && dynamicAgtmMetadata) {
+    if (
+      (agtmMetadataType !== 'fromfile' &&
+        agtmMetadataType !== 'custom' &&
+        dynamicAgtmEl.value === 'all' &&
+        dynamicAgtmMetadata) ||
+      agtmMetadataType === 'fromfile' ||
+      (agtmMetadataType === 'custom' && customAgtmMetadataArray)
+    ) {
       await setAgtmMetadata();
     } else if (dynamicAgtmEl.value === 'seek') {
       await recomputeAgtmForCurrentFrame();
@@ -4152,7 +4295,10 @@ export function main() {
   altrIndexEl.addEventListener('change', (e) => {
     getRenderer('curves', CurveEditor)?.setAltrIndex(Number(altrIndexEl.value));
     setHash('altr', altrIndexEl.value);
-    onMetadataChanged(/* preserveJsonText= */ !isCurrentAgtmMetadataValid());
+    onMetadataChanged(
+      /* preserveJsonText= */ !isCurrentAgtmMetadataValid() &&
+        !isCurrentAgtmMetadataMissing(),
+    );
     renderVisiblePanels();
   });
   resetHdrReferenceWhiteButtonEl.addEventListener('click', async () => {
@@ -4187,17 +4333,21 @@ export function main() {
   });
   gainApplicationSpacePrimariesSelectEl.addEventListener('change', () => {
     gainApplicationSpacePrimariesOverridden = true;
-    applyGainApplicationSpacePrimaries(agtmMetadata);
     setHash('gain_pri', gainApplicationSpacePrimariesSelectEl.value);
-    if (
-      gainApplicationSpacePrimariesSelectEl.value === '-1' &&
-      agtmMetadata.gain_application_space_chromaticities
-    ) {
-      setHash(
-        'custom_pri',
-        agtmMetadata.gain_application_space_chromaticities.join(','),
-      );
-    } else {
+    if (agtmMetadata !== null) {
+      applyGainApplicationSpacePrimaries(agtmMetadata);
+      if (
+        gainApplicationSpacePrimariesSelectEl.value === '-1' &&
+        agtmMetadata.gain_application_space_chromaticities
+      ) {
+        setHash(
+          'custom_pri',
+          agtmMetadata.gain_application_space_chromaticities.join(','),
+        );
+      } else {
+        unsetHash('custom_pri');
+      }
+    } else if (gainApplicationSpacePrimariesSelectEl.value !== '-1') {
       unsetHash('custom_pri');
     }
     onMetadataChanged(/* preserveJsonText= */ shouldPreserveUnparsedJsonText());
