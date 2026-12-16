@@ -339,7 +339,7 @@ vec3 ApplyOetf(vec3 x, int transfer) {
 
 vec3 ToDisplayWithClamping(vec3 rgb, int texture_primaries, int framebuffer_primaries,
                        int framebuffer_trfn, float target_log2_headroom,
-                       float linear_scale, bool show_clamped) {
+                       float linear_scale, bool show_clamped, bool show_hdr) {
   float max_val = exp2(target_log2_headroom);
   if (show_clamped && (rgb.r > max_val || rgb.g > max_val || rgb.b > max_val)) {
     return vec3(1.0, 0.0, 1.0); // Bright pink
@@ -347,6 +347,11 @@ vec3 ToDisplayWithClamping(vec3 rgb, int texture_primaries, int framebuffer_prim
   vec3 rgb_display = primariesConvert(rgb, texture_primaries, framebuffer_primaries);
   if (show_clamped && (rgb_display.r > max_val || rgb_display.g > max_val || rgb_display.b > max_val)) {
     return vec3(0.0, 1.0, 1.0); // Bright cyan
+  }
+  // Small epsilon avoids flagging pure SDR white (1.0) due to float rounding.
+  const float kSdrWhiteMax = 1.0 + 1e-4;
+  if (show_hdr && (rgb.r > kSdrWhiteMax || rgb.g > kSdrWhiteMax || rgb.b > kSdrWhiteMax)) {
+    return vec3(0.0, 1.0, 0.0); // Bright green
   }
   rgb_display *= linear_scale;
   rgb_display = ApplyOetf(rgb_display, framebuffer_trfn);

@@ -35,6 +35,7 @@ const fs =
   uniform float target_log2_headroom;
   uniform float linear_scale;
   uniform bool show_clamped;
+  uniform bool show_hdr;
   in vec2 texcoord;
   out vec4 fragColor;
 
@@ -391,7 +392,7 @@ const fs =
 
     fragColor.rgb = ToDisplayWithClamping(
         rgb, texture_primaries, framebuffer_primaries, framebuffer_trfn,
-        target_log2_headroom, linear_scale, show_clamped);
+        target_log2_headroom, linear_scale, show_clamped, show_hdr);
     fragColor.a = 1.0; // Opaque.
   }
 `;
@@ -399,6 +400,7 @@ const fs =
 export class Hdr10pRenderer extends BaseWebgl2Renderer {
   private framebufferLinearScale = 1;
   private showClamped = false;
+  private showHdr = false;
   metadata: Hdr10pMetadata | null = null;
 
   constructor(
@@ -414,6 +416,10 @@ export class Hdr10pRenderer extends BaseWebgl2Renderer {
 
   setShowClamped(value: boolean) {
     this.showClamped = value;
+  }
+
+  setShowHdr(value: boolean) {
+    this.showHdr = value;
   }
 
   setSimulatedHeadroomLog2(value: number) {
@@ -459,6 +465,10 @@ export class Hdr10pRenderer extends BaseWebgl2Renderer {
     this.gl.uniform1i(
       this.gl.getUniformLocation(this.program, 'show_clamped'),
       this.showClamped ? 1 : 0,
+    );
+    this.gl.uniform1i(
+      this.gl.getUniformLocation(this.program, 'show_hdr'),
+      this.showHdr ? 1 : 0,
     );
 
     if (this.metadata) {

@@ -208,6 +208,7 @@ const rendererPanelInfos: Array<PanelInfo<Renderer>> = [
         getEffectiveAgtmMetadata(unsmoothedAgtmMetadata ?? agtmMetadata),
       );
       renderer.setShowClamped(showClampedToggle.checked);
+      renderer.setShowHdr(showHdrToggle.checked);
       return renderer;
     },
   },
@@ -220,6 +221,7 @@ const rendererPanelInfos: Array<PanelInfo<Renderer>> = [
       renderer.setMetadata(getEffectiveAgtmMetadata(agtmMetadata));
       setRendererHeadroom(renderer);
       renderer.setShowClamped(showClampedToggle.checked);
+      renderer.setShowHdr(showHdrToggle.checked);
       renderer.setLutOptions(getLutOptions());
       return renderer;
     },
@@ -236,6 +238,7 @@ const rendererPanelInfos: Array<PanelInfo<Renderer>> = [
       renderer.setMetadata(hdr10pMetadata);
       setRendererHeadroom(renderer);
       renderer.setShowClamped(showClampedToggle.checked);
+      renderer.setShowHdr(showHdrToggle.checked);
       return renderer;
     },
   },
@@ -250,6 +253,7 @@ const rendererPanelInfos: Array<PanelInfo<Renderer>> = [
       setRendererZoomPan(renderer);
       setRendererHeadroom(renderer);
       renderer.setShowClamped(showClampedToggle.checked);
+      renderer.setShowHdr(showHdrToggle.checked);
       return renderer;
     },
   },
@@ -354,6 +358,7 @@ const miscPanelInfos: Array<PanelInfo<Renderer>> = [
       renderer.setMetadata(hdr10pMetadata);
       setRendererHeadroom(renderer);
       renderer.setShowClamped(showClampedToggle.checked);
+      renderer.setShowHdr(showHdrToggle.checked);
       return renderer;
     },
   },
@@ -367,6 +372,7 @@ const miscPanelInfos: Array<PanelInfo<Renderer>> = [
       );
       setRendererHeadroom(renderer);
       renderer.setShowClamped(showClampedToggle.checked);
+      renderer.setShowHdr(showHdrToggle.checked);
       return renderer;
     },
   },
@@ -477,6 +483,7 @@ const uploadButtonFakeEl = getButtonElement('UploadButtonFake');
 const warningsEl = getHTMLElement('Warnings');
 const settingsEl = getHTMLElement('Settings');
 const showClampedToggle = getInputElement('ShowClamped');
+const showHdrToggle = getInputElement('ShowHdr');
 const componentMixSelectEl = getSelectElement('ComponentMix');
 const panelDisplayModeEl = getSelectElement('PanelDisplayMode');
 const hideUiButton = getButtonElement('HideUi');
@@ -2642,6 +2649,9 @@ async function updateStateFromHash() {
   if (showClamped) showClampedToggle.checked = showClamped === '1';
   showClampedToggle.dispatchEvent(new Event('change'));
 
+  showHdrToggle.checked = getHash('show_hdr') === '1';
+  showHdrToggle.dispatchEvent(new Event('change'));
+
   const time = getHash('t');
   if (time && myVideoEl.readyState > 0) {
     myVideoEl.currentTime = Number(time);
@@ -4540,6 +4550,23 @@ export function main() {
     }
     renderVisiblePanels();
     setHash('clamped', checked ? '1' : '0');
+  });
+
+  showHdrToggle.addEventListener('change', () => {
+    const checked = showHdrToggle.checked;
+    for (const panel of allPanels) {
+      if (!panel.renderer) continue;
+      const renderer = panel.renderer;
+      if (
+        renderer instanceof AgtmRenderer ||
+        renderer instanceof Hdr10pRenderer ||
+        renderer instanceof HdrRenderer
+      ) {
+        renderer.setShowHdr(checked);
+      }
+    }
+    renderVisiblePanels();
+    setHash('show_hdr', checked ? '1' : '0');
   });
   showGainCurveEl.addEventListener('change', (e) => {
     const checked = showGainCurveEl.checked;
